@@ -366,12 +366,30 @@ export async function executeBatch(
     chains: Chains,
     signer: Signer,
     b: Batch,
-    onSent?: (tx: providers.TransactionResponse) => Promise<void> | void
+    onSent?: (tx: { hash: string; nonce?: number }) => Promise<void> | void
 ): Promise<providers.TransactionReceipt> {
     const { at } = chains
     const rpc = chains.provider(b.srcEid)
     const send = async (label: string, tx: Promise<providers.TransactionResponse>, onHash?: typeof onSent) => {
-        const sent = await tx
+        let sent: providers.TransactionResponse
+        try {
+            sent = await tx
+        } catch (e) {
+            // A timeout or dropped connection can come after the node accepted the tx. ethers attaches the signed
+            // tx to the error, so record it: a resume then finds it pending, mined, or dropped, never sends twice.
+            const err = e as { code?: string; transactionHash?: string; transaction?: { nonce?: number } }
+            if (
+                onHash &&
+                err.transactionHash &&
+                ['TIMEOUT', 'SERVER_ERROR', 'NETWORK_ERROR'].includes(err.code ?? '')
+            ) {
+                console.log(
+                    `  ${label}: broadcast of ${err.transactionHash} failed (${err.code}); recorded in case it went out`
+                )
+                await onHash({ hash: err.transactionHash, nonce: err.transaction?.nonce })
+            }
+            throw e
+        }
         console.log(`  ${label}: ${sent.hash}`)
         await onHash?.(sent)
         const receipt = await sent.wait()
@@ -388,7 +406,14 @@ export async function executeBatch(
         if (!eq(await feeManager.userTokens(b.owner), b.gasToken)) {
             await send('setUserToken', feeManager.setUserToken(b.gasToken))
         }
-        await send('approve fee token', at(b.gasToken, b.srcEid).connect(signer).approve(b.walletAddr, b.totalFee))
+        const feeToken = at(b.gasToken, b.srcEid).connect(signer)
+        const feeBalance: BigNumber = await feeToken.balanceOf(b.owner)
+        if (feeBalance.lt(b.totalFee)) {
+            throw new NeedsAction(`owner holds ${feeBalance} of fee token ${b.gasToken}, the batch needs ${b.totalFee}`)
+        }
+        if ((await feeToken.allowance(b.owner, b.walletAddr)).lt(b.totalFee)) {
+            await send('approve fee token', feeToken.approve(b.walletAddr, b.totalFee))
+        }
     }
     await w.callStatic[b.fn](...b.callArgs, overrides)
     if (!b.tip20) {

@@ -584,7 +584,12 @@ async function runLeg(
 
     // Wait until every asset landed; the timeout follows the leg's confirmation config.
     const sentMs = Date.parse(ls.sentAt ?? new Date().toISOString())
-    if (p.expectedS > LONG_LEG_S) {
+    const pendingAssets = (now: Record<string, BigNumber>) =>
+        Object.keys(p.dstTokens).filter((s) => now[s].sub(ls.before![s]).lt(ls.expected![s]))
+    const arrived = await walletBalances(chains, dst, p.dstTokens)
+        .then((now) => pendingAssets(now).length === 0)
+        .catch(() => false)
+    if (!arrived && p.expectedS > LONG_LEG_S) {
         console.log(
             `   this leg waits ~${fmtDuration(p.expectedS)} (${p.expectedDetail}); expected on ${nameOf(dst)} around ` +
                 `${new Date(sentMs + p.expectedS * 1000).toISOString()}. Rerun --execute after that (nothing is resent).`
@@ -595,10 +600,10 @@ async function runLeg(
     // Monotonic clock: the devcontainer VM can pause and jump the wall clock, which would end the wait early.
     const started = performance.now()
     let lastLog = 0
-    for (;;) {
+    while (!arrived) {
         const now = await walletBalances(chains, dst, p.dstTokens).catch(() => undefined)
         if (now) {
-            const pending = Object.keys(p.dstTokens).filter((s) => now[s].sub(ls.before![s]).lt(ls.expected![s]))
+            const pending = pendingAssets(now)
             if (!pending.length) break
             if (performance.now() - lastLog > 60_000) {
                 lastLog = performance.now()
@@ -671,10 +676,14 @@ async function execute(
     console.log(`\n${done}/${state.legs.length} legs delivered. State: ${file}`)
 }
 
-function printStatus(relay: ReturnType<typeof loadState>) {
-    const { state, file } = relay
+function printStatus(root: string, route: number[], amountSD: BigNumber) {
+    const file = path.join(root, STATE_FILE)
+    const saved = fs.existsSync(file)
+    const state: RelayState = saved
+        ? (JSON.parse(fs.readFileSync(file, 'utf8')) as RelayState)
+        : loadState(root, route, amountSD, true).state
     console.log(
-        `${file}${fs.existsSync(file) ? '' : ' (nothing saved yet)'}\n${state.route.map(nameOf).join(' -> ')}, ${fmtUnits(BigNumber.from(state.amountSD), 6)} per asset`
+        `${file}${saved ? '' : ' (nothing saved yet)'}\n${state.route.map(nameOf).join(' -> ')}, ${fmtUnits(BigNumber.from(state.amountSD), 6)} per asset`
     )
     for (const ls of state.legs) {
         const what = ls.deliveredAt
@@ -729,7 +738,8 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
             if (amountSD.isZero()) throw new Error('--amount must be positive')
             for (const eid of route) chains.configOf(eid)
 
-            if (args.status) return printStatus(loadState(root, route, amountSD, false))
+            if (args.status) return printStatus(root, route, amountSD)
+            if (args.resendLeg !== undefined && !args.execute) throw new Error('--resend-leg only works with --execute')
             const relay = args.execute ? loadState(root, route, amountSD, args.reset) : undefined
             if (relay && args.resendLeg !== undefined) {
                 const ls = relay.state.legs[args.resendLeg - 1]
@@ -746,7 +756,7 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
                 .slice(1)
                 .map((dst, i) => ({ i, src: route[i], dst }))
                 .filter((l) => !relay?.state.legs[l.i].deliveredAt)
-            if (!legs.length) return relay && printStatus(relay)
+            if (!legs.length) return printStatus(root, route, amountSD)
             console.log(`Planning ${legs.length} legs...`)
             const plans = await mapLimit(legs, 4, (l) => planLeg(chains, l.i, l.src, l.dst, amountSD, true))
             const { problems } = await report(chains, route, amountSD, plans)

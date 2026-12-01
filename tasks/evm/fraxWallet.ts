@@ -425,8 +425,9 @@ export async function executeBatch(
         } catch (e) {
             // The node answered with an error: the tx was refused (fee too low, fee cap, ...). Nothing went out,
             // and resending the same tx won't help, so a person has to look.
+            // "already known" means the node has it in its mempool: record it like a timeout below.
             const refusal = nodeRefusal(e)
-            if (refusal)
+            if (refusal && !/already known|known transaction|already imported/i.test(refusal))
                 throw new NeedsAction(
                     `${label} refused by the ${b.srcEid} RPC (${chains.rpcUrl(b.srcEid)}): ${refusal}`
                 )
@@ -451,7 +452,9 @@ export async function executeBatch(
     for (const l of b.legs.filter((x) => x.approve)) {
         await send(`approve ${l.symbol}`, w.approveToken(l.token, l.srcOft, l.amountLD, fees))
     }
-    const overrides = b.tip20 ? { ...fees } : { ...fees, value: b.value }
+    // Static call and gas estimate carry no fee fields: with a max fee and no gas limit, many nodes check the caller's
+    // balance against their whole call gas cap x that fee (Linea ~0.26 ETH, Polygon publicnode always fails).
+    const value = b.tip20 ? {} : { value: b.value }
     if (b.tip20) {
         const feeManager = at(TIP_FEE_MANAGER, b.srcEid).connect(signer)
         if (!eq(await feeManager.userTokens(b.owner), b.gasToken)) {
@@ -466,9 +469,10 @@ export async function executeBatch(
             await send('approve fee token', feeToken.approve(b.walletAddr, b.totalFee, fees))
         }
     }
-    await w.callStatic[b.fn](...b.callArgs, overrides)
+    await w.callStatic[b.fn](...b.callArgs, value)
+    const gasLimit = withBps(await w.estimateGas[b.fn](...b.callArgs, value), GAS_BUFFER_BPS)
     if (!b.tip20) {
-        const gasCost = withBps((await w.estimateGas[b.fn](...b.callArgs, overrides)).mul(perGas), GAS_BUFFER_BPS)
+        const gasCost = gasLimit.mul(perGas)
         const balance = await rpc.getBalance(b.owner)
         const cost = b.value.add(gasCost)
         if (balance.lt(cost)) {
@@ -477,5 +481,6 @@ export async function executeBatch(
             )
         }
     }
-    return send(b.fn, w[b.fn](...b.callArgs, overrides), onSent)
+    // An explicit gas limit, so ethers doesn't estimate again with the fee fields attached.
+    return send(b.fn, w[b.fn](...b.callArgs, { ...value, ...fees, gasLimit }), onSent)
 }

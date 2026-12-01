@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { performance } from 'perf_hooks'
 
 import { BigNumber, Wallet, constants, utils } from 'ethers'
 import { task, types } from 'hardhat/config'
@@ -591,22 +592,23 @@ async function runLeg(
         return 'later'
     }
     const timeoutMs = Math.max(45 * 60_000, p.expectedS * 1500 + 10 * 60_000)
-    const started = Date.now()
+    // Monotonic clock: the devcontainer VM can pause and jump the wall clock, which would end the wait early.
+    const started = performance.now()
     let lastLog = 0
     for (;;) {
         const now = await walletBalances(chains, dst, p.dstTokens).catch(() => undefined)
         if (now) {
             const pending = Object.keys(p.dstTokens).filter((s) => now[s].sub(ls.before![s]).lt(ls.expected![s]))
             if (!pending.length) break
-            if (Date.now() - lastLog > 60_000) {
-                lastLog = Date.now()
-                const mins = ((Date.now() - started) / 60_000).toFixed(1)
+            if (performance.now() - lastLog > 60_000) {
+                lastLog = performance.now()
+                const mins = ((performance.now() - started) / 60_000).toFixed(1)
                 console.log(
                     `   ${mins} min: waiting for ${pending.join(', ')} on ${nameOf(dst)}; ${await lzStatus(ls.txHash!)}`
                 )
             }
         }
-        if (Date.now() - started > timeoutMs) {
+        if (performance.now() - started > timeoutMs) {
             console.log(
                 `   timed out after ${Math.round(timeoutMs / 60_000)} min (expected ~${fmtDuration(p.expectedS)}). ` +
                     `${await lzStatus(ls.txHash!)}\n   Check https://layerzeroscan.com/tx/${ls.txHash}. On a spoke -> ` +

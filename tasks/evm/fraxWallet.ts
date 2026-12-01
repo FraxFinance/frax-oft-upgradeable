@@ -358,6 +358,53 @@ export async function simulateBatch(chains: Chains, b: Batch, override: StateOve
 /** A failure a retry cannot fix (funding, missing tokens, wrong key): a person has to act first. */
 export class NeedsAction extends Error {}
 
+export type FeeOverrides = { maxFeePerGas: BigNumber; maxPriorityFeePerGas: BigNumber } | { gasPrice: BigNumber }
+
+/**
+ * Fees from the chain's own suggestion. ethers v5 otherwise uses a fixed 1.5 gwei tip: Polygon rejects anything under
+ * ~25 gwei, and most ETH-gas L2s suggest ~0.001 gwei, so the default overpays there. `perGas` is what a unit of gas
+ * is expected to cost (base fee + tip), for balance checks and estimates.
+ */
+export async function feeOverrides(rpc: providers.JsonRpcProvider): Promise<{ fees: FeeOverrides; perGas: BigNumber }> {
+    const block = await rpc.getBlock('latest')
+    if (block.baseFeePerGas == null) {
+        const gasPrice = await rpc.getGasPrice()
+        return { fees: { gasPrice }, perGas: gasPrice }
+    }
+    const base = block.baseFeePerGas
+    const tip = await rpc
+        .send('eth_maxPriorityFeePerGas', [])
+        .then((v: string) => BigNumber.from(v))
+        .catch(async () => {
+            const gasPrice = await rpc.getGasPrice()
+            return gasPrice.gt(base) ? gasPrice.sub(base) : constants.Zero
+        })
+    return { fees: { maxFeePerGas: base.mul(2).add(tip), maxPriorityFeePerGas: tip }, perGas: base.add(tip) }
+}
+
+/** A JSON-RPC error in the node's answer: it refused the tx, as opposed to a connection that failed mid-way. */
+function nodeRefusal(e: unknown): string | undefined {
+    const err = e as {
+        code?: string | number
+        body?: string
+        error?: { message?: string }
+        reason?: string
+        message?: string
+    }
+    if (typeof err.code === 'number') return err.message
+    if (['INSUFFICIENT_FUNDS', 'NONCE_EXPIRED', 'REPLACEMENT_UNDERPRICED'].includes(String(err.code))) {
+        return err.reason ?? err.message
+    }
+    if (typeof err.body === 'string' && /"error"\s*:/.test(err.body)) {
+        try {
+            return JSON.parse(err.body).error?.message ?? err.body
+        } catch {
+            return err.body
+        }
+    }
+    return undefined
+}
+
 /**
  * Approvals, TIP20 fee setup, a final static call and gas/balance check, then the batch. Returns its receipt.
  * `onSent` runs with the batch tx before its receipt is awaited (to record its hash and nonce and never resend).
@@ -370,21 +417,25 @@ export async function executeBatch(
 ): Promise<providers.TransactionReceipt> {
     const { at } = chains
     const rpc = chains.provider(b.srcEid)
+    const { fees, perGas } = await feeOverrides(rpc)
     const send = async (label: string, tx: Promise<providers.TransactionResponse>, onHash?: typeof onSent) => {
         let sent: providers.TransactionResponse
         try {
             sent = await tx
         } catch (e) {
-            // A timeout or dropped connection can come after the node accepted the tx. ethers attaches the signed
+            // The node answered with an error: the tx was refused (fee too low, fee cap, ...). Nothing went out,
+            // and resending the same tx won't help, so a person has to look.
+            const refusal = nodeRefusal(e)
+            if (refusal)
+                throw new NeedsAction(
+                    `${label} refused by the ${b.srcEid} RPC (${chains.rpcUrl(b.srcEid)}): ${refusal}`
+                )
+            // No answer (timeout, dropped connection): the node may still have accepted it. ethers attaches the signed
             // tx to the error, so record it: a resume then finds it pending, mined, or dropped, never sends twice.
             const err = e as { code?: string; transactionHash?: string; transaction?: { nonce?: number } }
-            if (
-                onHash &&
-                err.transactionHash &&
-                ['TIMEOUT', 'SERVER_ERROR', 'NETWORK_ERROR'].includes(err.code ?? '')
-            ) {
+            if (onHash && err.transactionHash) {
                 console.log(
-                    `  ${label}: broadcast of ${err.transactionHash} failed (${err.code}); recorded in case it went out`
+                    `  ${label}: no answer to the broadcast of ${err.transactionHash} (${err.code}); recorded in case it went out`
                 )
                 await onHash({ hash: err.transactionHash, nonce: err.transaction?.nonce })
             }
@@ -398,13 +449,13 @@ export async function executeBatch(
     }
     const w = at(b.walletAddr, b.srcEid).connect(signer)
     for (const l of b.legs.filter((x) => x.approve)) {
-        await send(`approve ${l.symbol}`, w.approveToken(l.token, l.srcOft, l.amountLD))
+        await send(`approve ${l.symbol}`, w.approveToken(l.token, l.srcOft, l.amountLD, fees))
     }
-    const overrides = b.tip20 ? {} : { value: b.value }
+    const overrides = b.tip20 ? { ...fees } : { ...fees, value: b.value }
     if (b.tip20) {
         const feeManager = at(TIP_FEE_MANAGER, b.srcEid).connect(signer)
         if (!eq(await feeManager.userTokens(b.owner), b.gasToken)) {
-            await send('setUserToken', feeManager.setUserToken(b.gasToken))
+            await send('setUserToken', feeManager.setUserToken(b.gasToken, fees))
         }
         const feeToken = at(b.gasToken, b.srcEid).connect(signer)
         const feeBalance: BigNumber = await feeToken.balanceOf(b.owner)
@@ -412,13 +463,12 @@ export async function executeBatch(
             throw new NeedsAction(`owner holds ${feeBalance} of fee token ${b.gasToken}, the batch needs ${b.totalFee}`)
         }
         if ((await feeToken.allowance(b.owner, b.walletAddr)).lt(b.totalFee)) {
-            await send('approve fee token', feeToken.approve(b.walletAddr, b.totalFee))
+            await send('approve fee token', feeToken.approve(b.walletAddr, b.totalFee, fees))
         }
     }
     await w.callStatic[b.fn](...b.callArgs, overrides)
     if (!b.tip20) {
-        const gasPrice = await rpc.getGasPrice()
-        const gasCost = withBps((await w.estimateGas[b.fn](...b.callArgs, overrides)).mul(gasPrice), GAS_BUFFER_BPS)
+        const gasCost = withBps((await w.estimateGas[b.fn](...b.callArgs, overrides)).mul(perGas), GAS_BUFFER_BPS)
         const balance = await rpc.getBalance(b.owner)
         const cost = b.value.add(gasCost)
         if (balance.lt(cost)) {

@@ -85,13 +85,19 @@ const CHAIN_INFO: Record<number, [key: string, name: string, symbol: string]> = 
     30370: ['plume', 'Plume', 'PLUME'],
     30243: ['blast', 'Blast', 'ETH'],
 }
+// Order chosen to cost the least (measured 2026-12-01). Every leg's LayerZero messages cost the same whatever the
+// order: a hop's first message costs what a direct send to Fraxtal does, and the hub's second leg what a direct
+// Fraxtal send does. What the order changes is the surcharge the owner pays on each spoke -> spoke leg: the source
+// RemoteHopV2's own quoteHop for the second leg, which stays in that contract. It depends on the chain pair, and is
+// $118-185 into Katana from every chain (the hub's real cost there is ~$6.5), so Katana is reached directly from
+// Fraxtal. This order's surcharge was $227 against a $223 lower bound ($352 for the previous order).
+// Constraints: X Layer is last (225,000 confirmations, ~62.5 h, before anything leaves it), and Tempo's out-leg must
+// stay small (its fee swap could not cover ~200 USD of frxUSD fees to Ethereum on 2026-11-20).
 const DEFAULT_ROUTE = [
-    'fraxtal', 'sei', 'zksync', 'base', 'arbitrum', 'optimism', 'unichain', 'ink', 'worldchain', 'linea', 'katana',
-    'robinhood', 'celo', 'polygon', 'avalanche', 'bnb', 'hyperevm', 'sonic', 'monad', 'stable', 'somnia', 'ethereum',
+    'fraxtal', 'katana', 'sei', 'celo', 'hyperevm', 'polygon', 'robinhood', 'stable', 'ink', 'arbitrum', 'unichain',
+    'sonic', 'worldchain', 'ethereum', 'avalanche', 'base', 'linea', 'somnia', 'zksync', 'monad', 'optimism', 'bnb',
     'tempo', 'xlayer', 'fraxtal',
 ] // prettier-ignore
-// Tempo sends to X Layer, not Ethereum: Tempo's fee swap can't cover an Ethereum-bound batch (~200 USD of frxUSD
-// fees at 11 gwei on 2026-11-20 reverted with NoSwappableWhitelistedToken).
 
 const nameOf = (eid: number) => CHAIN_INFO[eid]?.[1] ?? `eid ${eid}`
 const symbolOf = (eid: number) => CHAIN_INFO[eid]?.[2] ?? 'native'

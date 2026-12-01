@@ -12,6 +12,7 @@ import {
     FRAXTAL_EID,
     FRAXTAL_HOP,
     HUB_LOCKBOX,
+    NeedsAction,
     eq,
     executeBatch,
     legFromAsset,
@@ -85,9 +86,11 @@ const CHAIN_INFO: Record<number, [key: string, name: string, symbol: string]> = 
 }
 const DEFAULT_ROUTE = [
     'fraxtal', 'sei', 'zksync', 'base', 'arbitrum', 'optimism', 'unichain', 'ink', 'worldchain', 'linea', 'katana',
-    'robinhood', 'celo', 'polygon', 'avalanche', 'bnb', 'hyperevm', 'sonic', 'monad', 'stable', 'somnia', 'tempo',
-    'ethereum', 'xlayer', 'fraxtal',
+    'robinhood', 'celo', 'polygon', 'avalanche', 'bnb', 'hyperevm', 'sonic', 'monad', 'stable', 'somnia', 'ethereum',
+    'tempo', 'xlayer', 'fraxtal',
 ] // prettier-ignore
+// Tempo sends to X Layer, not Ethereum: Tempo's fee swap can't cover an Ethereum-bound batch (~200 USD of frxUSD
+// fees at 11 gwei on 2026-11-20 reverted with NoSwappableWhitelistedToken).
 
 const nameOf = (eid: number) => CHAIN_INFO[eid]?.[1] ?? `eid ${eid}`
 const symbolOf = (eid: number) => CHAIN_INFO[eid]?.[2] ?? 'native'
@@ -380,7 +383,7 @@ async function report(chains: Chains, route: number[], amountSD: BigNumber, plan
     )
 
     const first = plans[0]
-    if (first?.batch) {
+    if (first?.batch && first.index === 0) {
         const holdings = await Promise.all(
             first.batch.legs.map(
                 async (l) => [l, await chains.at(l.token, first.src).balanceOf(walletOn(first.src))] as const
@@ -407,16 +410,29 @@ async function report(chains: Chains, route: number[], amountSD: BigNumber, plan
 }
 
 // ─── Execute ────────────────────────────────────────────────────────────────────────────────
+//
+// Progress lives in STATE_FILE. A leg's batch hash and nonce are saved the moment the tx is broadcast, so a crash
+// or a dead RPC never sends it twice. On a rerun a recorded tx is checked first: mined, it waits for delivery;
+// reverted or dropped (never mined, the owner's nonce unused), nothing left the wallet, so the leg is sent again.
+// Within a run, a failing leg is retried (RPC trouble, timeouts) unless it needs a person (NeedsAction).
 
+interface Attempt {
+    txHash: string
+    nonce?: number
+    outcome: string
+    at: string
+}
 interface LegState {
     index: number
     src: number
     dst: number
     txHash?: string
+    nonce?: number
     sentAt?: string
     before?: Record<string, string>
     expected?: Record<string, string>
     deliveredAt?: string
+    attempts?: Attempt[]
 }
 interface RelayState {
     route: number[]
@@ -442,123 +458,233 @@ async function lzStatus(txHash: string): Promise<string> {
     }
 }
 
-async function execute(
-    chains: Chains,
-    root: string,
-    route: number[],
-    amountSD: BigNumber,
-    opts: { maxLegs: number; reset: boolean }
-) {
-    const pk = process.env.PK_CONFIG_DEPLOYER || process.env.PRIVATE_KEY
-    if (!pk) throw new Error('--execute needs PK_CONFIG_DEPLOYER (or PRIVATE_KEY): the wallets owner key')
-    const signerAddress = new Wallet(pk).address
-    if (!eq(signerAddress, OWNER)) throw new Error(`signer ${signerAddress} is not the wallets' owner ${OWNER}`)
+const LEG_TRIES = 3
+const RETRY_WAIT_MS = 60_000
 
+function loadState(root: string, route: number[], amountSD: BigNumber, reset: boolean) {
     const file = path.join(root, STATE_FILE)
-    const fresh: RelayState = {
+    let state: RelayState = {
         route,
         amountSD: amountSD.toString(),
         legs: route.slice(1).map((dst, i) => ({ index: i, src: route[i], dst })),
     }
-    let state = fresh
-    if (!opts.reset && fs.existsSync(file)) {
+    if (!reset && fs.existsSync(file)) {
         state = JSON.parse(fs.readFileSync(file, 'utf8')) as RelayState
         if (state.route.join(',') !== route.join(',') || state.amountSD !== amountSD.toString()) {
-            throw new Error(`${STATE_FILE} is for another route or amount; pass --reset to start over`)
+            throw new NeedsAction(
+                `${STATE_FILE} is for another route or amount; pass the same --route/--amount or --reset`
+            )
         }
     }
     const save = () => fs.writeFileSync(file, JSON.stringify(state, null, 2) + '\n')
+    return { state, save, file }
+}
+
+/** Move a recorded tx into the leg's history so the leg sends again. */
+export function forgetTx(ls: LegState, outcome: string) {
+    if (!ls.txHash) return
+    ;(ls.attempts ??= []).push({ txHash: ls.txHash, nonce: ls.nonce, outcome, at: new Date().toISOString() })
+    delete ls.txHash
+    delete ls.nonce
+    delete ls.sentAt
+    delete ls.before
+    delete ls.expected
+}
+
+/** Settle a recorded batch tx: return if it was mined, forget it if it reverted or was dropped. */
+export async function checkSentTx(chains: Chains, ls: LegState, save: () => void) {
+    const rpc = chains.provider(ls.src)
+    const hash = ls.txHash!
+    let receipt = await rpc.getTransactionReceipt(hash)
+    if (!receipt && (await rpc.getTransaction(hash))) {
+        console.log(`   ${hash} is still pending; waiting for it to be mined`)
+        receipt = await rpc.waitForTransaction(hash, 1, 15 * 60_000)
+    }
+    if (receipt?.status === 1) return
+    if (receipt) {
+        forgetTx(ls, 'reverted')
+        save()
+        console.log(`   ${hash} reverted on ${nameOf(ls.src)}; nothing left the wallet, so the leg is sent again`)
+        return
+    }
+    const nonceNow = await rpc.getTransactionCount(OWNER, 'latest')
+    if (ls.nonce !== undefined && nonceNow <= ls.nonce) {
+        forgetTx(ls, 'dropped')
+        save()
+        console.log(`   ${hash} was never mined (owner nonce still ${nonceNow}); the leg is sent again`)
+        return
+    }
+    throw new NeedsAction(
+        `${hash} is not found on ${nameOf(ls.src)} but the owner's nonce moved past ${ls.nonce ?? '?'}. ` +
+            `Check the explorer; if the leg really never went out, rerun with --resend-leg ${ls.index + 1}`
+    )
+}
+
+/** One leg: send its batch unless one is recorded, then wait for delivery. */
+async function runLeg(
+    chains: Chains,
+    pk: string,
+    ls: LegState,
+    amountSD: BigNumber,
+    save: () => void
+): Promise<'delivered' | 'later' | 'timeout'> {
+    const { src, dst } = ls
+    const p = await planLeg(chains, ls.index, src, dst, amountSD, false)
+    if (p.issues.length || !p.batch) throw new Error(p.issues.join('; '))
+
+    if (ls.txHash) {
+        console.log(`   resuming: already sent ${ls.txHash}`)
+        await checkSentTx(chains, ls, save)
+    }
+    if (!ls.txHash) {
+        // The source wallet holds this leg's tokens, and the hub can pay its second legs.
+        const short = []
+        for (const l of p.batch.legs) {
+            if ((await chains.at(l.token, src).balanceOf(walletOn(src))).lt(l.amountLD)) short.push(l.symbol)
+        }
+        if (short.length) throw new NeedsAction(`${nameOf(src)} wallet lacks ${short.join(', ')} for this leg`)
+        if (!p.hubCost.isZero()) {
+            const hubHas = await chains.provider(FRAXTAL_EID).getBalance(FRAXTAL_HOP)
+            if (hubHas.lt(withBps(p.hubCost, HUB_EXECUTE_BPS))) {
+                throw new NeedsAction(
+                    `Fraxtal hub hop holds ${fmtUnits(hubHas, 18, 2)} FRAX, this leg's second legs need ` +
+                        `~${fmtUnits(p.hubCost, 18, 2)}; top it up first`
+                )
+            }
+        }
+        const before = await walletBalances(chains, dst, p.dstTokens)
+        const signer = new Wallet(pk, chains.provider(src))
+        try {
+            const receipt = await executeBatch(chains, signer, p.batch, (tx) => {
+                ls.txHash = tx.hash
+                ls.nonce = tx.nonce
+                ls.sentAt = new Date().toISOString()
+                ls.before = Object.fromEntries(Object.entries(before).map(([s, v]) => [s, v.toString()]))
+                ls.expected = Object.fromEntries(Object.entries(p.expected).map(([s, v]) => [s, v.toString()]))
+                save()
+            })
+            console.log(
+                `   confirmed in block ${receipt.blockNumber}: https://layerzeroscan.com/tx/${receipt.transactionHash}`
+            )
+        } catch (e) {
+            // A mined revert moved nothing: record it, and let a person look before more gas is spent.
+            const receipt = ls.txHash ? await chains.provider(src).getTransactionReceipt(ls.txHash) : undefined
+            if (receipt?.status === 0) {
+                const hash = ls.txHash
+                forgetTx(ls, 'reverted')
+                save()
+                throw new NeedsAction(
+                    `batch ${hash} reverted on ${nameOf(src)}; nothing left the wallet, rerun to send again`
+                )
+            }
+            throw e
+        }
+    }
+
+    // Wait until every asset landed; the timeout follows the leg's confirmation config.
+    const sentMs = Date.parse(ls.sentAt ?? new Date().toISOString())
+    if (p.expectedS > LONG_LEG_S) {
+        console.log(
+            `   this leg waits ~${fmtDuration(p.expectedS)} (${p.expectedDetail}); expected on ${nameOf(dst)} around ` +
+                `${new Date(sentMs + p.expectedS * 1000).toISOString()}. Rerun --execute after that (nothing is resent).`
+        )
+        return 'later'
+    }
+    const timeoutMs = Math.max(45 * 60_000, p.expectedS * 1500 + 10 * 60_000)
+    const started = Date.now()
+    let lastLog = 0
+    for (;;) {
+        const now = await walletBalances(chains, dst, p.dstTokens).catch(() => undefined)
+        if (now) {
+            const pending = Object.keys(p.dstTokens).filter((s) => now[s].sub(ls.before![s]).lt(ls.expected![s]))
+            if (!pending.length) break
+            if (Date.now() - lastLog > 60_000) {
+                lastLog = Date.now()
+                const mins = ((Date.now() - started) / 60_000).toFixed(1)
+                console.log(
+                    `   ${mins} min: waiting for ${pending.join(', ')} on ${nameOf(dst)}; ${await lzStatus(ls.txHash!)}`
+                )
+            }
+        }
+        if (Date.now() - started > timeoutMs) {
+            console.log(
+                `   timed out after ${Math.round(timeoutMs / 60_000)} min (expected ~${fmtDuration(p.expectedS)}). ` +
+                    `${await lzStatus(ls.txHash!)}\n   Check https://layerzeroscan.com/tx/${ls.txHash}. On a spoke -> ` +
+                    `spoke leg, a stuck compose on Fraxtal usually means the hub hop ran out of FRAX. ` +
+                    `Rerun --execute to keep waiting (nothing is resent).`
+            )
+            return 'timeout'
+        }
+        await sleep(15_000)
+    }
+    ls.deliveredAt = new Date().toISOString()
+    save()
+    const mins = ((Date.parse(ls.deliveredAt) - sentMs) / 60_000).toFixed(1)
+    console.log(
+        `   delivered: all ${ACTIVE_ASSETS.length} assets arrived on ${nameOf(dst)} (${mins} min after sending)`
+    )
+    return 'delivered'
+}
+
+async function execute(
+    chains: Chains,
+    relay: ReturnType<typeof loadState>,
+    amountSD: BigNumber,
+    opts: { maxLegs: number }
+) {
+    const pk = process.env.PK_CONFIG_DEPLOYER || process.env.PRIVATE_KEY
+    if (!pk) throw new NeedsAction('--execute needs PK_CONFIG_DEPLOYER (or PRIVATE_KEY): the wallets owner key')
+    const signerAddress = new Wallet(pk).address
+    if (!eq(signerAddress, OWNER)) throw new NeedsAction(`signer ${signerAddress} is not the wallets' owner ${OWNER}`)
+    const { state, save, file } = relay
 
     let ran = 0
     for (const ls of state.legs) {
         if (ls.deliveredAt) continue
         if (ran >= opts.maxLegs) break
         ran++
-        const { src, dst } = ls
-        console.log(`\n── Leg ${ls.index + 1}/${state.legs.length}: ${nameOf(src)} -> ${nameOf(dst)}`)
-        const p = await planLeg(chains, ls.index, src, dst, amountSD, false)
-        if (p.issues.length || !p.batch) throw new Error(`leg ${ls.index + 1}: ${p.issues.join('; ')}`)
-
-        if (!ls.txHash) {
-            // The source wallet holds this leg's tokens, and the hub can pay its second legs.
-            const short = []
-            for (const l of p.batch.legs) {
-                if ((await chains.at(l.token, src).balanceOf(walletOn(src))).lt(l.amountLD)) short.push(l.symbol)
-            }
-            if (short.length) throw new Error(`${nameOf(src)} wallet lacks ${short.join(', ')} for this leg; stopping`)
-            if (!p.hubCost.isZero()) {
-                const hubHas = await chains.provider(FRAXTAL_EID).getBalance(FRAXTAL_HOP)
-                if (hubHas.lt(withBps(p.hubCost, HUB_EXECUTE_BPS))) {
+        console.log(`\n── Leg ${ls.index + 1}/${state.legs.length}: ${nameOf(ls.src)} -> ${nameOf(ls.dst)}`)
+        let result: Awaited<ReturnType<typeof runLeg>> | undefined
+        for (let attempt = 1; !result; attempt++) {
+            try {
+                result = await runLeg(chains, pk, ls, amountSD, save)
+            } catch (e) {
+                save()
+                if (e instanceof NeedsAction || attempt >= LEG_TRIES) {
                     throw new Error(
-                        `Fraxtal hub hop holds ${fmtUnits(hubHas, 18, 2)} FRAX, this leg's second legs need ` +
-                            `~${fmtUnits(p.hubCost, 18, 2)}; top it up first`
+                        `leg ${ls.index + 1} stopped: ${firstLine(e)}\n   Fix it and rerun --execute to resume.`
                     )
                 }
+                console.log(`   attempt ${attempt}/${LEG_TRIES} failed: ${firstLine(e)}; retrying in 1 min`)
+                await sleep(RETRY_WAIT_MS)
             }
-            const before = await walletBalances(chains, dst, p.dstTokens)
-            ls.before = Object.fromEntries(Object.entries(before).map(([s, v]) => [s, v.toString()]))
-            ls.expected = Object.fromEntries(Object.entries(p.expected).map(([s, v]) => [s, v.toString()]))
-            const signer = new Wallet(pk, chains.provider(src))
-            const receipt = await executeBatch(chains, signer, p.batch, (hash) => {
-                ls.txHash = hash
-                ls.sentAt = new Date().toISOString()
-                save()
-            })
-            console.log(
-                `   confirmed in block ${receipt.blockNumber}: https://layerzeroscan.com/tx/${receipt.transactionHash}`
-            )
-        } else {
-            console.log(`   resuming: already sent ${ls.txHash}`)
         }
-
-        // Wait until every asset landed; the timeout follows the leg's confirmation config.
-        const sentMs = Date.parse(ls.sentAt ?? new Date().toISOString())
-        if (p.expectedS > LONG_LEG_S) {
-            save()
-            console.log(
-                `   this leg waits ~${fmtDuration(p.expectedS)} (${p.expectedDetail}); expected on ${nameOf(dst)} around ` +
-                    `${new Date(sentMs + p.expectedS * 1000).toISOString()}. Rerun --execute after that (nothing is resent).`
-            )
+        if (result === 'later') return
+        if (result === 'timeout') {
+            process.exitCode = 2
             return
         }
-        const timeoutMs = Math.max(45 * 60_000, p.expectedS * 1500 + 10 * 60_000)
-        const started = Date.now()
-        let lastLog = 0
-        for (;;) {
-            const now = await walletBalances(chains, dst, p.dstTokens).catch(() => undefined)
-            if (now) {
-                const pending = Object.keys(p.dstTokens).filter((s) => now[s].sub(ls.before![s]).lt(ls.expected![s]))
-                if (!pending.length) break
-                if (Date.now() - lastLog > 60_000) {
-                    lastLog = Date.now()
-                    const mins = ((Date.now() - started) / 60_000).toFixed(1)
-                    console.log(
-                        `   ${mins} min: waiting for ${pending.join(', ')} on ${nameOf(dst)}; ${await lzStatus(ls.txHash!)}`
-                    )
-                }
-            }
-            if (Date.now() - started > timeoutMs) {
-                save()
-                console.log(
-                    `   timed out after ${Math.round(timeoutMs / 60_000)} min (expected ~${fmtDuration(p.expectedS)}). ` +
-                        `${await lzStatus(ls.txHash!)}\n   Check https://layerzeroscan.com/tx/${ls.txHash}. On a spoke -> ` +
-                        `spoke leg, a stuck compose on Fraxtal usually means the hub hop ran out of FRAX. ` +
-                        `Rerun --execute to keep waiting (nothing is resent).`
-                )
-                process.exitCode = 2
-                return
-            }
-            await sleep(15_000)
-        }
-        ls.deliveredAt = new Date().toISOString()
-        save()
-        const mins = ((Date.parse(ls.deliveredAt) - sentMs) / 60_000).toFixed(1)
-        console.log(
-            `   delivered: all ${ACTIVE_ASSETS.length} assets arrived on ${nameOf(dst)} (${mins} min after sending)`
-        )
     }
     const done = state.legs.filter((l) => l.deliveredAt).length
     console.log(`\n${done}/${state.legs.length} legs delivered. State: ${file}`)
+}
+
+function printStatus(relay: ReturnType<typeof loadState>) {
+    const { state, file } = relay
+    console.log(
+        `${file}${fs.existsSync(file) ? '' : ' (nothing saved yet)'}\n${state.route.map(nameOf).join(' -> ')}, ${fmtUnits(BigNumber.from(state.amountSD), 6)} per asset`
+    )
+    for (const ls of state.legs) {
+        const what = ls.deliveredAt
+            ? `delivered ${ls.deliveredAt}`
+            : ls.txHash
+              ? `sent ${ls.sentAt} https://layerzeroscan.com/tx/${ls.txHash}`
+              : 'not sent'
+        console.log(
+            `${String(ls.index + 1).padStart(3)}  ${`${nameOf(ls.src)} -> ${nameOf(ls.dst)}`.padEnd(32)} ${what}`
+        )
+        for (const a of ls.attempts ?? []) console.log(`       earlier tx ${a.txHash} ${a.outcome} (${a.at})`)
+    }
 }
 
 // ─── Task ───────────────────────────────────────────────────────────────────────────────────
@@ -572,11 +698,26 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
     )
     .addOptionalParam('amount', 'Amount of each asset per leg, up to 6 decimals', '0.0001', types.string)
     .addOptionalParam('maxLegs', 'With --execute: run at most this many legs', undefined, types.int)
-    .addFlag('execute', 'Send the legs (default is a dry run that needs no key)')
+    .addOptionalParam(
+        'resendLeg',
+        "With --execute: forget leg N's recorded tx and send it again (only if it never went out)",
+        undefined,
+        types.int
+    )
+    .addFlag('execute', 'Send the legs, resuming from the saved progress (default is a dry run that needs no key)')
     .addFlag('reset', 'With --execute: forget the saved progress and start over')
+    .addFlag('status', 'Print the saved progress and exit (no RPC calls)')
     .setAction(
         async (
-            args: { route?: string; amount: string; maxLegs?: number; execute: boolean; reset: boolean },
+            args: {
+                route?: string
+                amount: string
+                maxLegs?: number
+                resendLeg?: number
+                execute: boolean
+                reset: boolean
+                status: boolean
+            },
             hre: HardhatRuntimeEnvironment
         ) => {
             const root = hre.config.paths.root
@@ -586,16 +727,33 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
             if (amountSD.isZero()) throw new Error('--amount must be positive')
             for (const eid of route) chains.configOf(eid)
 
-            console.log(`Planning ${route.length - 1} legs over ${new Set(route).size} chains...`)
-            const legs = route.slice(1).map((dst, i) => ({ i, src: route[i], dst }))
+            if (args.status) return printStatus(loadState(root, route, amountSD, false))
+            const relay = args.execute ? loadState(root, route, amountSD, args.reset) : undefined
+            if (relay && args.resendLeg !== undefined) {
+                const ls = relay.state.legs[args.resendLeg - 1]
+                if (!ls)
+                    throw new Error(`--resend-leg ${args.resendLeg}: the route has ${relay.state.legs.length} legs`)
+                if (ls.deliveredAt) throw new Error(`leg ${args.resendLeg} was already delivered`)
+                forgetTx(ls, 'forgotten with --resend-leg')
+                relay.save()
+                console.log(`Leg ${args.resendLeg}: recorded tx forgotten; it is sent again below.`)
+            }
+
+            // On a resume, only the legs still to deliver are planned and checked.
+            const legs = route
+                .slice(1)
+                .map((dst, i) => ({ i, src: route[i], dst }))
+                .filter((l) => !relay?.state.legs[l.i].deliveredAt)
+            if (!legs.length) return relay && printStatus(relay)
+            console.log(`Planning ${legs.length} legs...`)
             const plans = await mapLimit(legs, 4, (l) => planLeg(chains, l.i, l.src, l.dst, amountSD, true))
             const { problems } = await report(chains, route, amountSD, plans)
 
-            if (!args.execute) {
+            if (!relay) {
                 console.log('\nDry run: nothing sent. Add --execute to send (start with --max-legs 1 as a canary).')
                 return
             }
-            if (problems) throw new Error('refusing to execute while a leg has problems')
-            await execute(chains, root, route, amountSD, { maxLegs: args.maxLegs ?? Infinity, reset: args.reset })
+            if (problems) throw new Error('refusing to execute while a remaining leg has problems')
+            await execute(chains, relay, amountSD, { maxLegs: args.maxLegs ?? Infinity })
         }
     )

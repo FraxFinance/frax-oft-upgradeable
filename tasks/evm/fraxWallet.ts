@@ -355,22 +355,25 @@ export async function simulateBatch(chains: Chains, b: Batch, override: StateOve
 
 // ─── Execution ──────────────────────────────────────────────────────────────────────────────
 
+/** A failure a retry cannot fix (funding, missing tokens, wrong key): a person has to act first. */
+export class NeedsAction extends Error {}
+
 /**
  * Approvals, TIP20 fee setup, a final static call and gas/balance check, then the batch. Returns its receipt.
- * `onSent` runs with the batch tx hash before its receipt is awaited (to record it and never resend).
+ * `onSent` runs with the batch tx before its receipt is awaited (to record its hash and nonce and never resend).
  */
 export async function executeBatch(
     chains: Chains,
     signer: Signer,
     b: Batch,
-    onSent?: (hash: string) => Promise<void> | void
+    onSent?: (tx: providers.TransactionResponse) => Promise<void> | void
 ): Promise<providers.TransactionReceipt> {
     const { at } = chains
     const rpc = chains.provider(b.srcEid)
     const send = async (label: string, tx: Promise<providers.TransactionResponse>, onHash?: typeof onSent) => {
         const sent = await tx
         console.log(`  ${label}: ${sent.hash}`)
-        await onHash?.(sent.hash)
+        await onHash?.(sent)
         const receipt = await sent.wait()
         if (receipt.status !== 1) throw new Error(`${label} reverted`)
         return receipt
@@ -394,7 +397,7 @@ export async function executeBatch(
         const balance = await rpc.getBalance(b.owner)
         const cost = b.value.add(gasCost)
         if (balance.lt(cost)) {
-            throw new Error(
+            throw new NeedsAction(
                 `owner holds ${utils.formatEther(balance)}, the batch needs ${utils.formatEther(cost)} with gas`
             )
         }

@@ -9,11 +9,13 @@ import {
     Route,
     eq,
     executeBatch,
+    feeOverrides,
     legFromAsset,
     loadChains,
     nativeOverride,
     planBatch,
     resolveAsset,
+    sendBlockers,
     simulateBatch,
     walletOn,
     withBps,
@@ -132,7 +134,12 @@ task('frax:wallet:send', 'Batch-bridge Frax assets between two mesh chains throu
         } else {
             const gas = await simulateBatch(chains, batch, nativeOverride(owner, totalFee))
             console.log(`simulated ${batch.fn}: ok`)
-            if (gas) gasCost = withBps(gas.mul(gasPrice), GAS_BUFFER_BPS)
+            if (gas) {
+                gasCost = withBps(gas.mul(gasPrice), GAS_BUFFER_BPS)
+                // Send-time refusals a simulation can't see (an RPC fee cap, HyperEVM small blocks).
+                const { fees } = await feeOverrides(rpc)
+                problems.push(...(await sendBlockers(chains, srcEid, owner, withBps(gas, GAS_BUFFER_BPS), fees)))
+            }
         }
         const funds: BigNumber = tip20 ? await at(gasToken, srcEid).balanceOf(owner) : await rpc.getBalance(owner)
         const fmt = (v: BigNumber) => (tip20 ? `${v} of ${gasToken}` : utils.formatEther(v))

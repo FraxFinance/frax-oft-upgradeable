@@ -382,6 +382,50 @@ export async function feeOverrides(rpc: providers.JsonRpcProvider): Promise<{ fe
     return { fees: { maxFeePerGas: base.mul(2).add(tip), maxPriorityFeePerGas: tip }, perGas: base.add(tip) }
 }
 
+/// @dev RPCs that refuse a tx whose max fee (gas limit x maxFeePerGas) exceeds a cap, in native units.
+const RPC_FEE_CAPS: [RegExp, BigNumber][] = [[/tenderly\.co/, utils.parseEther('1')]]
+const HYPEREVM_CHAINID = 999
+const HYPEREVM_SMALL_BLOCK_GAS = 3_000_000
+
+/**
+ * Reasons a batch of `gasLimit` gas would be refused or never mined once sent, which a simulation can't see:
+ * an RPC's max-fee cap (Tenderly: 1 native unit, Polygon's L0Config RPC), and HyperEVM's 3M-gas small blocks when the
+ * sender isn't on big blocks.
+ */
+export async function sendBlockers(
+    chains: Chains,
+    srcEid: number,
+    sender: string,
+    gasLimit: BigNumber,
+    fees: FeeOverrides
+): Promise<string[]> {
+    const out: string[] = []
+    const url = chains.rpcUrl(srcEid)
+    const chainid = chains.configOf(srcEid).chainid
+    const maxFee = 'maxFeePerGas' in fees ? fees.maxFeePerGas : fees.gasPrice
+    for (const [pattern, cap] of RPC_FEE_CAPS) {
+        if (pattern.test(url) && gasLimit.mul(maxFee).gt(cap)) {
+            out.push(
+                `${url} refuses txs whose max fee exceeds ${utils.formatEther(cap)} native, and this batch's is ` +
+                    `~${utils.formatEther(gasLimit.mul(maxFee))}: set WALLET_UPGRADE_RPC_${chainid} to another RPC`
+            )
+        }
+    }
+    if (chainid === HYPEREVM_CHAINID && gasLimit.gt(HYPEREVM_SMALL_BLOCK_GAS)) {
+        const big = await chains
+            .provider(srcEid)
+            .send('eth_usingBigBlocks', [sender])
+            .catch(() => undefined)
+        if (big !== true) {
+            out.push(
+                `the batch needs ~${gasLimit} gas, over HyperEVM's 3M small blocks, and ${sender} is not on big ` +
+                    `blocks (eth_usingBigBlocks=${big}); enable big blocks first`
+            )
+        }
+    }
+    return out
+}
+
 /** A JSON-RPC error in the node's answer: it refused the tx, as opposed to a connection that failed mid-way. */
 function nodeRefusal(e: unknown): string | undefined {
     const err = e as {
@@ -481,6 +525,8 @@ export async function executeBatch(
             )
         }
     }
+    const blockers = await sendBlockers(chains, b.srcEid, b.owner, gasLimit, fees)
+    if (blockers.length) throw new NeedsAction(blockers.join('; '))
     // An explicit gas limit, so ethers doesn't estimate again with the fee fields attached.
     return send(b.fn, w[b.fn](...b.callArgs, { ...value, ...fees, gasLimit }), onSent)
 }

@@ -22,6 +22,7 @@ import {
     nativeOverride,
     planBatch,
     resolveAsset,
+    sendBlockers,
     simulateBatch,
     tip20Override,
     walletOn,
@@ -56,10 +57,6 @@ const HUB_EXECUTE_BPS = 2_500
 const DELIVERY_OVERHEAD_S = 120 // DVN signing + executor per LayerZero message (LayerZero Scan history)
 const LONG_LEG_S = 3 * 3600
 const SHARED_DECIMALS = 6
-/// @dev RPCs that refuse a tx whose max fee (gas x maxFeePerGas) exceeds a cap, in native units.
-const RPC_FEE_CAPS: [RegExp, BigNumber][] = [[/tenderly\.co/, utils.parseEther('1')]]
-const HYPEREVM_CHAINID = 999
-const HYPEREVM_SMALL_BLOCK_GAS = 3_000_000
 
 /// @dev Names for the route and the report; eids not listed print as their eid.
 const CHAIN_INFO: Record<number, [key: string, name: string, symbol: string]> = {
@@ -300,31 +297,10 @@ async function planLeg(
         const gas = (await simulateBatch(chains, zero, override)) ?? BigNumber.from(FALLBACK_GAS)
         const gasUnits = withBps(gas.add(SKIPPED_TRANSFER_GAS), GAS_BPS)
         const rpc = chains.provider(src)
-        if (!zero.tip20) {
-            // The same fees a real run sends with (the chain's suggested tip, not ethers' 1.5 gwei default).
-            const { fees, perGas } = await feeOverrides(rpc)
-            p.gasCost = gasUnits.mul(withBps(perGas, 2_000))
-            const maxFee = 'maxFeePerGas' in fees ? fees.maxFeePerGas : fees.gasPrice
-            for (const [pattern, cap] of RPC_FEE_CAPS) {
-                if (pattern.test(chains.rpcUrl(src)) && gasUnits.mul(maxFee).gt(cap)) {
-                    p.issues.push(
-                        `${chains.rpcUrl(src)} refuses txs whose max fee exceeds ${utils.formatEther(cap)} ` +
-                            `${symbolOf(src)} and this batch's is ~${fmtUnits(gasUnits.mul(maxFee))} ${symbolOf(src)}: ` +
-                            `set WALLET_UPGRADE_RPC_${chains.configOf(src).chainid} to another RPC`
-                    )
-                }
-            }
-        }
-        // HyperEVM's small blocks hold 3M gas; a bigger batch only gets mined if the sender uses big blocks.
-        if (chains.configOf(src).chainid === HYPEREVM_CHAINID && gasUnits.gt(HYPEREVM_SMALL_BLOCK_GAS)) {
-            const big = await rpc.send('eth_usingBigBlocks', [OWNER]).catch(() => undefined)
-            if (big !== true) {
-                p.issues.push(
-                    `the batch needs ~${gasUnits} gas, over HyperEVM's 3M small blocks, and the owner is not on big ` +
-                        `blocks (eth_usingBigBlocks=${big}); enable big blocks for ${OWNER} first`
-                )
-            }
-        }
+        // The same fees a real run sends with (the chain's suggested tip, not ethers' 1.5 gwei default).
+        const { fees, perGas } = await feeOverrides(rpc)
+        if (!zero.tip20) p.gasCost = gasUnits.mul(withBps(perGas, 2_000))
+        p.issues.push(...(await sendBlockers(chains, src, OWNER, gasUnits, fees)))
     } catch (e) {
         p.issues.push(firstLine(e))
     }

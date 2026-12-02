@@ -1,5 +1,7 @@
 ## Bridge frax asset OFTs test transactions for fraxtalhub
 
+Ring smoketest of every chain (`frax:wallet:smoketest`): see [SMOKETEST.md](SMOKETEST.md).
+
 ### Hyperliquid(mock)
 
 * fraxtal : https://layerzeroscan.com/tx/0x24d2e52779558521269847e443b4389cae5acfed36a25a4f6cce17310dfb8861

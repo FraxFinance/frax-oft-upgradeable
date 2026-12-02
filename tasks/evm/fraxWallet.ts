@@ -362,14 +362,13 @@ export type FeeOverrides = { maxFeePerGas: BigNumber; maxPriorityFeePerGas: BigN
 
 /**
  * Fees from the chain's own suggestion. ethers v5 otherwise uses a fixed 1.5 gwei tip: Polygon rejects anything under
- * ~25 gwei, and most ETH-gas L2s suggest ~0.001 gwei, so the default overpays there. `perGas` is what a unit of gas
- * is expected to cost (base fee + tip), for balance checks and estimates.
+ * ~25 gwei, and most ETH-gas L2s suggest ~0.001 gwei, so the default overpays there.
  */
-export async function feeOverrides(rpc: providers.JsonRpcProvider): Promise<{ fees: FeeOverrides; perGas: BigNumber }> {
+export async function feeOverrides(rpc: providers.JsonRpcProvider): Promise<FeeOverrides> {
     const block = await rpc.getBlock('latest')
     if (block.baseFeePerGas == null) {
         const gasPrice = await rpc.getGasPrice()
-        return { fees: { gasPrice }, perGas: gasPrice }
+        return { gasPrice }
     }
     const base = block.baseFeePerGas
     const tip = await rpc
@@ -379,8 +378,11 @@ export async function feeOverrides(rpc: providers.JsonRpcProvider): Promise<{ fe
             const gasPrice = await rpc.getGasPrice()
             return gasPrice.gt(base) ? gasPrice.sub(base) : constants.Zero
         })
-    return { fees: { maxFeePerGas: base.mul(2).add(tip), maxPriorityFeePerGas: tip }, perGas: base.add(tip) }
+    return { maxFeePerGas: base.mul(2).add(tip), maxPriorityFeePerGas: tip }
 }
+
+/** The most a unit of gas can cost: what nodes check the sender's balance against. */
+export const maxFeePerGas = (fees: FeeOverrides) => ('maxFeePerGas' in fees ? fees.maxFeePerGas : fees.gasPrice)
 
 /// @dev RPCs that refuse a tx whose max fee (gas limit x maxFeePerGas) exceeds a cap, in native units.
 const RPC_FEE_CAPS: [RegExp, BigNumber][] = [[/tenderly\.co/, utils.parseEther('1')]]
@@ -402,7 +404,7 @@ export async function sendBlockers(
     const out: string[] = []
     const url = chains.rpcUrl(srcEid)
     const chainid = chains.configOf(srcEid).chainid
-    const maxFee = 'maxFeePerGas' in fees ? fees.maxFeePerGas : fees.gasPrice
+    const maxFee = maxFeePerGas(fees)
     for (const [pattern, cap] of RPC_FEE_CAPS) {
         if (pattern.test(url) && gasLimit.mul(maxFee).gt(cap)) {
             out.push(
@@ -461,7 +463,7 @@ export async function executeBatch(
 ): Promise<providers.TransactionReceipt> {
     const { at } = chains
     const rpc = chains.provider(b.srcEid)
-    const { fees, perGas } = await feeOverrides(rpc)
+    const fees = await feeOverrides(rpc)
     const send = async (label: string, tx: Promise<providers.TransactionResponse>, onHash?: typeof onSent) => {
         let sent: providers.TransactionResponse
         try {
@@ -516,7 +518,8 @@ export async function executeBatch(
     await w.callStatic[b.fn](...b.callArgs, value)
     const gasLimit = withBps(await w.estimateGas[b.fn](...b.callArgs, value), GAS_BUFFER_BPS)
     if (!b.tip20) {
-        const gasCost = gasLimit.mul(perGas)
+        // Nodes refuse a tx unless the sender holds value + gas limit x max fee per gas, not just the expected cost.
+        const gasCost = gasLimit.mul(maxFeePerGas(fees))
         const balance = await rpc.getBalance(b.owner)
         const cost = b.value.add(gasCost)
         if (balance.lt(cost)) {

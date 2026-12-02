@@ -12,6 +12,7 @@ import {
     feeOverrides,
     legFromAsset,
     loadChains,
+    maxFeePerGas,
     nativeOverride,
     planBatch,
     resolveAsset,
@@ -127,7 +128,6 @@ task('frax:wallet:send', 'Batch-bridge Frax assets between two mesh chains throu
         // other reverts. Batches that depend on txs a real run sends first (approvals, TIP20 fee setup) or
         // on wallet tokens it lacks cannot be simulated; a real run estimates them right before the batch.
         const rpc = provider(srcEid)
-        const gasPrice = await rpc.getGasPrice()
         let gasCost: BigNumber | undefined
         if (tip20 || tokensShort || legs.some((l) => l.approve)) {
             console.log('simulation skipped: needs wallet tokens, approvals, or the TIP20 fee setup first')
@@ -135,10 +135,12 @@ task('frax:wallet:send', 'Batch-bridge Frax assets between two mesh chains throu
             const gas = await simulateBatch(chains, batch, nativeOverride(owner, totalFee))
             console.log(`simulated ${batch.fn}: ok`)
             if (gas) {
-                gasCost = withBps(gas.mul(gasPrice), GAS_BUFFER_BPS)
+                // The node checks the owner's balance against gas limit x max fee per gas, as a real send uses.
+                const fees = await feeOverrides(rpc)
+                const gasLimit = withBps(gas, GAS_BUFFER_BPS)
+                gasCost = gasLimit.mul(maxFeePerGas(fees))
                 // Send-time refusals a simulation can't see (an RPC fee cap, HyperEVM small blocks).
-                const { fees } = await feeOverrides(rpc)
-                problems.push(...(await sendBlockers(chains, srcEid, owner, withBps(gas, GAS_BUFFER_BPS), fees)))
+                problems.push(...(await sendBlockers(chains, srcEid, owner, gasLimit, fees)))
             }
         }
         const funds: BigNumber = tip20 ? await at(gasToken, srcEid).balanceOf(owner) : await rpc.getBalance(owner)

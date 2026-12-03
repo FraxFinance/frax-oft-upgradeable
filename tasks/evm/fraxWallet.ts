@@ -384,6 +384,8 @@ export async function feeOverrides(rpc: providers.JsonRpcProvider): Promise<FeeO
 /** The most a unit of gas can cost: what nodes check the sender's balance against. */
 export const maxFeePerGas = (fees: FeeOverrides) => ('maxFeePerGas' in fees ? fees.maxFeePerGas : fees.gasPrice)
 
+const RECEIPT_WAIT_MS = 10 * 60_000
+
 /// @dev RPCs that refuse a tx whose max fee (gas limit x maxFeePerGas) exceeds a cap, in native units.
 const RPC_FEE_CAPS: [RegExp, BigNumber][] = [[/tenderly\.co/, utils.parseEther('1')]]
 const HYPEREVM_CHAINID = 999
@@ -490,7 +492,9 @@ export async function executeBatch(
         }
         console.log(`  ${label}: ${sent.hash}`)
         await onHash?.(sent)
-        const receipt = await sent.wait()
+        // Bounded: an RPC can return a hash and never pass the tx on (Optimism's Sentio RPC on 2026-12-03). The
+        // timeout throws, and the smoketest's retry then finds the tx dropped (nonce unused) and sends it again.
+        const receipt = await rpc.waitForTransaction(sent.hash, 1, RECEIPT_WAIT_MS)
         if (receipt.status !== 1) throw new Error(`${label} reverted`)
         return receipt
     }

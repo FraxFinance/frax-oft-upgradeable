@@ -566,10 +566,16 @@ async function runLeg(
         await checkSentTx(chains, ls, save)
     }
     if (!ls.txHash) {
-        // The source wallet holds this leg's tokens, and the hub can pay its second legs.
-        const short = []
-        for (const l of p.batch.legs) {
-            if ((await chains.at(l.token, src).balanceOf(walletOn(src))).lt(l.amountLD)) short.push(l.symbol)
+        // The source wallet holds this leg's tokens, and the hub can pay its second legs. Read a few times before
+        // giving up: right after the previous leg lands, a load-balanced RPC node can still answer an older block.
+        let short: string[] = []
+        for (let read = 1; read <= 4; read++) {
+            short = []
+            for (const l of p.batch.legs) {
+                if ((await chains.at(l.token, src).balanceOf(walletOn(src))).lt(l.amountLD)) short.push(l.symbol)
+            }
+            if (!short.length) break
+            if (read < 4) await sleep(15_000)
         }
         if (short.length) throw new NeedsAction(`${nameOf(src)} wallet lacks ${short.join(', ')} for this leg`)
         if (!p.hubCost.isZero()) {

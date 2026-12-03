@@ -1,6 +1,7 @@
 ## Bridge frax asset OFTs test transactions for fraxtalhub
 
 Ring smoketest of every chain (`frax:wallet:smoketest`): see [SMOKETEST.md](SMOKETEST.md).
+HopV2 paths the ring skips (the Fraxtal hub hop as origin, a RemoteHopV2 send to Fraxtal, X Layer and Plume as sources; `--route fraxtal,plume,xlayer,fraxtal --via-hop`): see [SMOKETEST-fraxtal-plume-xlayer-fraxtal-via-hop.md](SMOKETEST-fraxtal-plume-xlayer-fraxtal-via-hop.md).
 
 ### Hyperliquid(mock)
 

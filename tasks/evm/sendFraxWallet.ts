@@ -14,6 +14,7 @@ import {
     loadChains,
     maxFeePerGas,
     nativeOverride,
+    noWalletFn,
     planBatch,
     resolveAsset,
     sendBlockers,
@@ -129,7 +130,9 @@ task('frax:wallet:send', 'Batch-bridge Frax assets between two mesh chains throu
         // on wallet tokens it lacks cannot be simulated; a real run estimates them right before the batch.
         const rpc = provider(srcEid)
         let gasCost: BigNumber | undefined
-        if (tip20 || tokensShort || legs.some((l) => l.approve)) {
+        if (!batch.walletCanSend) {
+            problems.push(noWalletFn(batch))
+        } else if (tip20 || tokensShort || legs.some((l) => l.approve)) {
             console.log('simulation skipped: needs wallet tokens, approvals, or the TIP20 fee setup first')
         } else {
             const gas = await simulateBatch(chains, batch, nativeOverride(owner, totalFee))

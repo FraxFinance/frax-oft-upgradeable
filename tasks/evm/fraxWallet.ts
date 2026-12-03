@@ -64,6 +64,8 @@ export const ABI = [
     'function approve(address, uint256) returns (bool)',
     'function owner() view returns (address)',
     'function approveToken(address, address, uint256)',
+    'function withdrawOFT(address, address, uint256)',
+    'function sendOFT(address, uint32, bytes32, uint256) payable',
     `function batchBridgeWithEthFeeFromWallet(${SP}[], address[], address[]) payable`,
     `function batchBridgeWithTIP20FeeFromWallet(${SP}[], address[], address[])`,
     `function batchHopV2WithEthFeeFromWallet(${HOP_BATCH}) payable`,
@@ -76,6 +78,7 @@ export const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 export const toAddress = (b32: string) =>
     b32 === constants.HashZero ? undefined : utils.getAddress(utils.hexDataSlice(b32, 12))
 export const walletOn = (eid: number) => WALLET_BY_EID[eid] ?? DEFAULT_WALLET
+const IMPLEMENTATION_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc'
 export const withBps = (v: BigNumber, bps: number) => v.mul(10_000 + bps).div(10_000)
 
 // ─── Chains ─────────────────────────────────────────────────────────────────────────────────
@@ -221,6 +224,8 @@ export interface Batch {
     callArgs: unknown[]
     /** msg.value sent with the batch (native-fee batches). */
     value: BigNumber
+    /** The wallet's implementation has `fn`. Plume's wallet still runs one without the HopV2 batch calls. */
+    walletCanSend: boolean
 }
 
 export const legFromAsset = (a: Asset, amountLD: BigNumber): Leg => ({
@@ -314,8 +319,24 @@ export async function planBatch(
                   legs.map(() => '0x'),
               ]
     const value = tip20 ? constants.Zero : withBps(totalFee, p.valueBps ?? 0)
-    return { ...p, legs, route, hop: hop.address, tip20, gasToken, totalFee, owner, fn, callArgs, value }
+    const walletCanSend = await walletHasFunction(chains, srcEid, walletAddr, fn)
+    return { ...p, legs, route, hop: hop.address, tip20, gasToken, totalFee, owner, fn, callArgs, value, walletCanSend }
 }
+
+/**
+ * Whether the wallet's code (its EIP-1967 implementation's, behind the proxy) has `fn`: the function dispatcher holds
+ * each selector. Checked on every chain's dev wallet on 2026-12-03, zkSync and Tempo included; only Plume's lacks the
+ * HopV2 batch calls.
+ */
+export async function walletHasFunction(chains: Chains, eid: number, wallet: string, fn: string): Promise<boolean> {
+    const impl = toAddress(await chains.provider(eid).getStorageAt(wallet, IMPLEMENTATION_SLOT))
+    const code = (await chains.codeAt(impl ?? wallet, eid)).toLowerCase()
+    return code.includes(chains.at(wallet, eid).interface.getSighash(fn).slice(2).toLowerCase())
+}
+
+export const noWalletFn = (b: Batch) =>
+    `the wallet ${b.walletAddr} on eid ${b.srcEid} runs an implementation without ${b.fn} (Plume's has no HopV2 ` +
+    'batch calls yet; frax:wallet:smoketest sends such a leg from the owner instead)'
 
 // ─── Simulation ─────────────────────────────────────────────────────────────────────────────
 
@@ -343,6 +364,7 @@ export function tip20Override(token: string, owner: string, spender: string, amo
 
 /** eth_call the batch as the owner under `override` (throws on revert); returns eth_estimateGas, if the RPC can. */
 export async function simulateBatch(chains: Chains, b: Batch, override: StateOverride): Promise<BigNumber | undefined> {
+    if (!b.walletCanSend) throw new Error(noWalletFn(b))
     const rpc = chains.provider(b.srcEid)
     const data = chains.at(b.walletAddr, b.srcEid).interface.encodeFunctionData(b.fn, b.callArgs)
     const call = { from: b.owner, to: b.walletAddr, data, value: utils.hexValue(b.value) }
@@ -453,6 +475,49 @@ function nodeRefusal(e: unknown): string | undefined {
     return undefined
 }
 
+export type OnSent = (tx: { hash: string; nonce?: number }) => Promise<void> | void
+
+/**
+ * Broadcast one tx and wait for its receipt. `onHash` runs with the tx before the receipt is awaited (to record its hash
+ * and nonce and never resend).
+ */
+export async function sendTx(
+    chains: Chains,
+    srcEid: number,
+    label: string,
+    tx: Promise<providers.TransactionResponse>,
+    onHash?: OnSent
+): Promise<providers.TransactionReceipt> {
+    let sent: providers.TransactionResponse
+    try {
+        sent = await tx
+    } catch (e) {
+        // The node answered with an error: the tx was refused (fee too low, fee cap, ...). Nothing went out,
+        // and resending the same tx won't help, so a person has to look.
+        // "already known" means the node has it in its mempool: record it like a timeout below.
+        const refusal = nodeRefusal(e)
+        if (refusal && !/already known|known transaction|already imported/i.test(refusal))
+            throw new NeedsAction(`${label} refused by the ${srcEid} RPC (${chains.rpcUrl(srcEid)}): ${refusal}`)
+        // No answer (timeout, dropped connection): the node may still have accepted it. ethers attaches the signed
+        // tx to the error, so record it: a resume then finds it pending, mined, or dropped, never sends twice.
+        const err = e as { code?: string; transactionHash?: string; transaction?: { nonce?: number } }
+        if (onHash && err.transactionHash) {
+            console.log(
+                `  ${label}: no answer to the broadcast of ${err.transactionHash} (${err.code}); recorded in case it went out`
+            )
+            await onHash({ hash: err.transactionHash, nonce: err.transaction?.nonce })
+        }
+        throw e
+    }
+    console.log(`  ${label}: ${sent.hash}`)
+    await onHash?.(sent)
+    // Bounded: an RPC can return a hash and never pass the tx on (Optimism's Sentio RPC on 2026-12-03). The
+    // timeout throws, and the smoketest's retry then finds the tx dropped (nonce unused) and sends it again.
+    const receipt = await chains.provider(srcEid).waitForTransaction(sent.hash, 1, RECEIPT_WAIT_MS)
+    if (receipt.status !== 1) throw new Error(`${label} reverted`)
+    return receipt
+}
+
 /**
  * Approvals, TIP20 fee setup, a final static call and gas/balance check, then the batch. Returns its receipt.
  * `onSent` runs with the batch tx before its receipt is awaited (to record its hash and nonce and never resend).
@@ -461,43 +526,14 @@ export async function executeBatch(
     chains: Chains,
     signer: Signer,
     b: Batch,
-    onSent?: (tx: { hash: string; nonce?: number }) => Promise<void> | void
+    onSent?: OnSent
 ): Promise<providers.TransactionReceipt> {
     const { at } = chains
+    if (!b.walletCanSend) throw new NeedsAction(noWalletFn(b))
     const rpc = chains.provider(b.srcEid)
     const fees = await feeOverrides(rpc)
-    const send = async (label: string, tx: Promise<providers.TransactionResponse>, onHash?: typeof onSent) => {
-        let sent: providers.TransactionResponse
-        try {
-            sent = await tx
-        } catch (e) {
-            // The node answered with an error: the tx was refused (fee too low, fee cap, ...). Nothing went out,
-            // and resending the same tx won't help, so a person has to look.
-            // "already known" means the node has it in its mempool: record it like a timeout below.
-            const refusal = nodeRefusal(e)
-            if (refusal && !/already known|known transaction|already imported/i.test(refusal))
-                throw new NeedsAction(
-                    `${label} refused by the ${b.srcEid} RPC (${chains.rpcUrl(b.srcEid)}): ${refusal}`
-                )
-            // No answer (timeout, dropped connection): the node may still have accepted it. ethers attaches the signed
-            // tx to the error, so record it: a resume then finds it pending, mined, or dropped, never sends twice.
-            const err = e as { code?: string; transactionHash?: string; transaction?: { nonce?: number } }
-            if (onHash && err.transactionHash) {
-                console.log(
-                    `  ${label}: no answer to the broadcast of ${err.transactionHash} (${err.code}); recorded in case it went out`
-                )
-                await onHash({ hash: err.transactionHash, nonce: err.transaction?.nonce })
-            }
-            throw e
-        }
-        console.log(`  ${label}: ${sent.hash}`)
-        await onHash?.(sent)
-        // Bounded: an RPC can return a hash and never pass the tx on (Optimism's Sentio RPC on 2026-12-03). The
-        // timeout throws, and the smoketest's retry then finds the tx dropped (nonce unused) and sends it again.
-        const receipt = await rpc.waitForTransaction(sent.hash, 1, RECEIPT_WAIT_MS)
-        if (receipt.status !== 1) throw new Error(`${label} reverted`)
-        return receipt
-    }
+    const send = (label: string, tx: Promise<providers.TransactionResponse>, onHash?: OnSent) =>
+        sendTx(chains, b.srcEid, label, tx, onHash)
     const w = at(b.walletAddr, b.srcEid).connect(signer)
     for (const l of b.legs.filter((x) => x.approve)) {
         await send(`approve ${l.symbol}`, w.approveToken(l.token, l.srcOft, l.amountLD, fees))

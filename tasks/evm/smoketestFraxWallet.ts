@@ -39,13 +39,15 @@ import {
 /**
  * Ring smoketest of the mesh through the dev FraxOFTWallets: every chain on the route sends and receives all five
  * active assets once, as a relay. Each leg is one frax:wallet:send batch (direct, or HopV2 through Fraxtal when the
- * chains have no direct peers), and the next leg starts only after the destination wallet holds all five tokens.
+ * chains have no direct peers), and the next leg starts once LayerZero Scan shows every message of the last one
+ * delivered.
  *
  *   frax:wallet:smoketest                      dry run (no key): checks, a zero-amount simulation of every leg, fees,
  *                                              expected waits, and what the owner and the hub hop need
  *   frax:wallet:smoketest --execute            send the legs; resumable through .frax-wallet-smoketest.json
  *   frax:wallet:smoketest --execute --max-legs 1    canary: only the next leg
  *   frax:wallet:smoketest --route fraxtal,plume,xlayer,fraxtal --via-hop    the HopV2 paths the default ring skips
+ *   frax:wallet:smoketest ... --tokens frxUSD    relay only the listed assets: fewer messages, so less native gas
  *
  * X Layer goes last on the default route: its OFTs wait 225,000 confirmations (~62.5 h) before a message leaves
  * X Layer, so its out-leg must not hold up the rest of the ring. Recipients are always the destination's dev wallet
@@ -73,6 +75,7 @@ const HUB_PLAN_BPS = 1_500
 const HUB_EXECUTE_BPS = 2_500
 const DELIVERY_OVERHEAD_S = 120 // DVN signing + executor per LayerZero message (LayerZero Scan history)
 const LONG_LEG_S = 3 * 3600
+const LZ_POLL_MS = 30_000 // LayerZero Scan polling while a leg is in flight
 const SHARED_DECIMALS = 6
 
 /// @dev Names for the route and the report; eids not listed print as their eid.
@@ -121,12 +124,14 @@ const DEFAULT_ROUTE = [
 
 /**
  * The default route keeps its progress in .frax-wallet-smoketest.json and its evidence in SMOKETEST.md. Any other
- * route, or --via-hop, gets its own pair named after it (e.g. SMOKETEST-fraxtal-plume-xlayer-fraxtal-via-hop.md), so a
- * side run never touches the main ring's progress.
+ * route, --via-hop, or a --tokens subset gets its own pair named after it (e.g.
+ * SMOKETEST-fraxtal-plume-xlayer-fraxtal-via-hop-frxUSD.md), so a side run never touches the main ring's progress.
  */
-function runFiles(route: number[], viaHop: boolean) {
+function runFiles(route: number[], viaHop: boolean, assets: string[]) {
     const routeKey = route.map((eid) => CHAIN_INFO[eid]?.[0] ?? String(eid)).join('-')
-    const suffix = routeKey === DEFAULT_ROUTE.join('-') && !viaHop ? '' : routeKey + (viaHop ? '-via-hop' : '')
+    const subset = isSubset(assets) ? `-${assets.join('-')}` : ''
+    const suffix =
+        routeKey === DEFAULT_ROUTE.join('-') && !viaHop && !subset ? '' : routeKey + (viaHop ? '-via-hop' : '') + subset
     return {
         state: `.frax-wallet-smoketest${suffix ? `.${suffix}` : ''}.json`,
         evidence: path.join(EVIDENCE_DIR, `SMOKETEST${suffix ? `-${suffix}` : ''}.md`),
@@ -153,6 +158,23 @@ function parseRoute(spec: string): number[] {
     if (route.length < 2) throw new Error('--route needs at least two chains')
     return route
 }
+
+/** --tokens: some of the active assets, kept in their usual order; every one of them by default. */
+function parseTokens(spec?: string): string[] {
+    if (!spec) return [...ACTIVE_ASSETS]
+    const picked = spec.split(',').map((item) => {
+        const symbol = ACTIVE_ASSETS.find((s) => norm(s) === norm(item))
+        if (!symbol) {
+            throw new Error(
+                `unknown asset "${item.trim()}" (use ${ACTIVE_ASSETS.join(', ')}; --amount sets the amount)`
+            )
+        }
+        return symbol
+    })
+    return ACTIVE_ASSETS.filter((s) => picked.includes(s))
+}
+const isSubset = (assets: string[]) => assets.length < ACTIVE_ASSETS.length
+const assetsText = (assets: string[]) => (assets.length === 1 ? assets[0] : `each of ${assets.join(', ')}`)
 
 /** "0.0001" in OFT shared decimals (6 for every Frax OFT). */
 function toSharedDecimals(value: string): BigNumber {
@@ -222,9 +244,6 @@ export interface LegPlan {
     dst: number
     issues: string[]
     batch?: Batch
-    /** Destination token per asset and the increase to expect there (shared amount x destination rate). */
-    dstTokens: Record<string, string>
-    expected: Record<string, BigNumber>
     gasCost: BigNumber
     hubCost: BigNumber
     expectedS: number
@@ -244,10 +263,11 @@ export async function planLeg(
     dst: number,
     amountSD: BigNumber,
     simulate: boolean,
-    viaHop: boolean
+    viaHop: boolean,
+    assets: string[] = ACTIVE_ASSETS
 ) {
     const p: LegPlan = {
-        index, src, dst, issues: [], dstTokens: {}, expected: {},
+        index, src, dst, issues: [],
         gasCost: constants.Zero, hubCost: constants.Zero, expectedS: 0, expectedDetail: '', ownerSends: false,
     } // prettier-ignore
     const { at, codeAt } = chains
@@ -260,22 +280,16 @@ export async function planLeg(
         const owner: string = await at(srcWallet, src).owner()
         if (!eq(owner, OWNER)) p.issues.push(`${nameOf(src)} wallet owner is ${owner}, not ${OWNER}`)
 
-        // Every active asset must exist on both ends.
+        // Every asset of the run must exist on both ends.
         const legs = []
         const zeroLegs = []
-        for (const symbol of ACTIVE_ASSETS) {
+        for (const symbol of assets) {
             const asset = await resolveAsset(chains, symbol, src, dst, srcWallet)
             if (typeof asset === 'string') {
                 p.issues.push(asset)
                 continue
             }
-            const [srcRate, dstRate, dstToken] = await Promise.all([
-                rateOf(chains, asset.srcOft, src),
-                rateOf(chains, asset.dstOft, dst),
-                at(asset.dstOft, dst).token(),
-            ])
-            p.dstTokens[symbol] = dstToken
-            p.expected[symbol] = amountSD.mul(dstRate)
+            const srcRate = await rateOf(chains, asset.srcOft, src)
             legs.push(legFromAsset(asset, amountSD.mul(srcRate)))
             zeroLegs.push(legFromAsset(asset, constants.Zero))
         }
@@ -298,16 +312,14 @@ export async function planLeg(
         p.expectedDetail = `${nameOf(src)} ${firstConf} conf`
         if (hopped) {
             const hubConf = Math.max(
-                ...(await Promise.all(
-                    ACTIVE_ASSETS.map((s) => confirmations(chains, FRAXTAL_EID, HUB_LOCKBOX[s], dst))
-                ))
+                ...(await Promise.all(assets.map((s) => confirmations(chains, FRAXTAL_EID, HUB_LOCKBOX[s], dst))))
             )
             p.expectedS += hubConf * (await blockTime(chains, FRAXTAL_EID)) + DELIVERY_OVERHEAD_S
             p.expectedDetail += ` + Fraxtal ${hubConf} conf`
 
             // The Fraxtal hub hop pays every second leg from its own FRAX.
             const hub = at(FRAXTAL_HOP, FRAXTAL_EID)
-            for (const s of ACTIVE_ASSETS) {
+            for (const s of assets) {
                 const amount = amountSD.mul(await rateOf(chains, HUB_LOCKBOX[s], FRAXTAL_EID))
                 const q = await hub.quote(HUB_LOCKBOX[s], dst, to, amount, 0, '0x', { from: FRAXTAL_HOP })
                 p.hubCost = p.hubCost.add(q)
@@ -378,17 +390,11 @@ async function simulateOwnerSends(chains: Chains, b: Batch, override: StateOverr
     return gas
 }
 
-async function walletBalances(chains: Chains, eid: number, tokens: Record<string, string>) {
-    const out: Record<string, BigNumber> = {}
-    for (const [symbol, token] of Object.entries(tokens))
-        out[symbol] = await chains.at(token, eid).balanceOf(walletOn(eid))
-    return out
-}
-
 // ─── Report ─────────────────────────────────────────────────────────────────────────────────
 
-async function report(chains: Chains, route: number[], amountSD: BigNumber, plans: LegPlan[]) {
-    console.log(`\nRoute (${plans.length} legs, ${fmtUnits(amountSD, SHARED_DECIMALS)} of each asset per leg):`)
+async function report(chains: Chains, route: number[], amountSD: BigNumber, plans: LegPlan[], assets: string[]) {
+    const what = isSubset(assets) ? assetsText(assets) : 'each asset'
+    console.log(`\nRoute (${plans.length} legs, ${fmtUnits(amountSD, SHARED_DECIMALS)} of ${what} per leg):`)
     console.log('  ' + route.map(nameOf).join(' -> '))
     console.log(
         '\nLeg  Source -> Destination              route   fee (source native)       hub 2nd legs  expect    check'
@@ -530,8 +536,6 @@ export interface LegState {
     /** The owner's withdrawOFT and approve txs before those sends, for the evidence. */
     prep?: { label: string; txHash: string }[]
     sentAt?: string
-    before?: Record<string, string>
-    expected?: Record<string, string>
     deliveredAt?: string
     attempts?: Attempt[]
 }
@@ -539,18 +543,22 @@ interface RelayState {
     route: number[]
     amountSD: string
     viaHop?: boolean
+    /** Set when --tokens picks a subset; absent means every active asset. */
+    assets?: string[]
     legs: LegState[]
 }
+const assetsOf = (state: RelayState) => state.assets ?? [...ACTIVE_ASSETS]
 
 /** The txs that carry a leg's LayerZero messages: the wallet's batch, or the owner's sendOFT per asset. */
 const legHashes = (ls: LegState) => (ls.txHash ? [ls.txHash] : Object.values(ls.txs ?? {}).map((t) => t.txHash))
-const toStrings = (r: Record<string, BigNumber>) =>
-    Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.toString()]))
 
 interface LzMessage {
     pathway?: { srcEid?: number; dstEid?: number }
     status?: { name?: string }
-    destination?: { tx?: { txHash?: string }; lzCompose?: { txs?: { txHash?: string }[] } }
+    destination?: {
+        tx?: { txHash?: string; blockTimestamp?: number | string }
+        lzCompose?: { status?: string; txs?: { txHash?: string }[] }
+    }
     transfers?: { symbol?: string; amount?: string }[]
 }
 
@@ -566,28 +574,86 @@ async function lzMessages(txHash: string): Promise<LzMessage[] | string> {
     }
 }
 
-async function lzStatus(hashes: string[]): Promise<string> {
-    const counts = new Map<string, number>()
-    const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1)
-    for (const hash of hashes) {
-        const msgs = await lzMessages(hash)
+/** The Fraxtal hub's onward messages for a hop's first message: those of the first lzCompose tx that sent any. */
+async function hubSecond(m: LzMessage): Promise<{ hash: string; msgs: LzMessage[] } | string | undefined> {
+    for (const t of m.destination?.lzCompose?.txs ?? []) {
+        if (!t.txHash) continue
+        const msgs = await lzMessages(t.txHash)
         if (typeof msgs === 'string') return msgs
-        if (!msgs.length) add('not indexed yet')
-        for (const m of msgs) add(`${m.pathway?.srcEid}->${m.pathway?.dstEid} ${m.status?.name ?? '?'}`)
+        if (msgs.length) return { hash: t.txHash, msgs }
     }
-    return 'LayerZero Scan: ' + [...counts].map(([key, n]) => (n > 1 ? `${key} x${n}` : key)).join(', ')
+    return undefined
+}
+
+/**
+ * A leg is delivered once LayerZero Scan shows every message that ends in the destination wallet DELIVERED: each
+ * message the leg's txs sent or, on a spoke -> spoke hop, the message the Fraxtal hub sent onward from each one's
+ * lzCompose. Nothing is read from wallet balances, so runs can share wallets. `deliveredAt` is when the last of those
+ * messages landed (its destination block time), so a leg confirmed on a later run still records when it was delivered.
+ * `summary` counts the messages by pathway and status, for the logs.
+ */
+export async function lzDelivery(
+    ls: LegState,
+    assets: number
+): Promise<{ done: boolean; summary: string; deliveredAt?: string }> {
+    const hopped = ls.route === 'hop' && spokeToSpoke(ls.src, ls.dst)
+    const finals: string[] = []
+    const landed: (number | undefined)[] = []
+    const final = (m: LzMessage) => {
+        const at = Number(m.destination?.tx?.blockTimestamp)
+        finals.push(`${m.pathway?.srcEid}->${m.pathway?.dstEid} ${m.status?.name ?? '?'}`)
+        landed.push(Number.isFinite(at) && at > 0 ? at : undefined)
+    }
+    for (const hash of legHashes(ls)) {
+        const first = await lzMessages(hash)
+        if (typeof first === 'string') return { done: false, summary: first }
+        for (const m of first) {
+            if (!hopped || m.status?.name !== 'DELIVERED') {
+                final(m)
+                continue
+            }
+            const second = await hubSecond(m)
+            if (typeof second === 'string') return { done: false, summary: second }
+            if (second) {
+                for (const m2 of second.msgs) final(m2)
+            } else {
+                const compose = m.destination?.lzCompose?.status
+                finals.push(
+                    `${FRAXTAL_EID}->${ls.dst} not sent by the hub yet${compose ? ` (compose ${compose})` : ''}`
+                )
+                landed.push(undefined)
+            }
+        }
+    }
+    const counts = new Map<string, number>()
+    for (const f of finals) counts.set(f, (counts.get(f) ?? 0) + 1)
+    if (finals.length < assets) counts.set('not indexed yet', assets - finals.length)
+    const summary = 'LayerZero Scan: ' + [...counts].map(([key, n]) => (n > 1 ? `${key} x${n}` : key)).join(', ')
+    const done = finals.length >= assets && finals.every((f) => f.endsWith(' DELIVERED'))
+    const times = landed.filter((t): t is number => t !== undefined)
+    const deliveredAt =
+        done && times.length === finals.length ? new Date(Math.max(...times) * 1000).toISOString() : undefined
+    return { done, summary, deliveredAt }
 }
 
 const LEG_TRIES = 3
 const RETRY_WAIT_MS = 60_000
 
-function loadState(root: string, route: number[], amountSD: BigNumber, reset: boolean, viaHop: boolean) {
-    const stateFile = runFiles(route, viaHop).state
+function loadState(
+    root: string,
+    route: number[],
+    amountSD: BigNumber,
+    reset: boolean,
+    viaHop: boolean,
+    assets: string[]
+) {
+    const stateFile = runFiles(route, viaHop, assets).state
     const file = path.join(root, stateFile)
     let state: RelayState = {
         route,
         amountSD: amountSD.toString(),
         ...(viaHop ? { viaHop } : {}),
+        ...(isSubset(assets) ? { assets } : {}),
         legs: route.slice(1).map((dst, i) => ({ index: i, src: route[i], dst })),
     }
     if (!reset && fs.existsSync(file)) {
@@ -601,8 +667,8 @@ function loadState(root: string, route: number[], amountSD: BigNumber, reset: bo
 }
 
 /**
- * Move a recorded tx into the leg's history so it is sent again: the batch, or one asset's owner send. The
- * destination balances recorded before the first send are dropped once nothing of the leg is left in flight.
+ * Move a recorded tx into the leg's history so it is sent again: the batch, or one asset's owner send. The leg's send
+ * time is dropped once nothing of it is left in flight.
  */
 export function forgetTx(ls: LegState, outcome: string, asset?: string) {
     const at = new Date().toISOString()
@@ -622,8 +688,6 @@ export function forgetTx(ls: LegState, outcome: string, asset?: string) {
         delete ls.nonce
     }
     delete ls.sentAt
-    delete ls.before
-    delete ls.expected
 }
 
 /** A recorded tx: mined, reverted, or dropped (never mined, the owner's nonce unused). Waits while it is pending. */
@@ -661,27 +725,6 @@ export async function checkSentTxs(chains: Chains, ls: LegState, save: () => voi
     }
 }
 
-/**
- * Sent, undelivered legs of the other runs (their state files). A leg counts as delivered once its destination
- * wallet's balances rose by the leg's amounts, so two runs must not move the same wallet's tokens at the same time.
- */
-function inFlightElsewhere(root: string, ownFile: string) {
-    const out: { file: string; ls: LegState }[] = []
-    for (const name of fs.readdirSync(root).filter((n) => /^\.frax-wallet-smoketest.*\.json$/.test(n))) {
-        if (path.join(root, name) === ownFile) continue
-        try {
-            const other = JSON.parse(fs.readFileSync(path.join(root, name), 'utf8')) as RelayState
-            for (const ls of other.legs) if (legHashes(ls).length && !ls.deliveredAt) out.push({ file: name, ls })
-        } catch {
-            // not a state file we can read: nothing to check
-        }
-    }
-    return out
-}
-const inFlightNote = (o: { file: string; ls: LegState }) =>
-    `${o.file} leg ${o.ls.index + 1} (${nameOf(o.ls.src)} -> ${nameOf(o.ls.dst)}) is still in flight into the ` +
-    `${nameOf(o.ls.dst)} wallet`
-
 /** One leg: send its batch (or the owner's sends) unless recorded, then wait for delivery. */
 async function runLeg(
     chains: Chains,
@@ -692,7 +735,7 @@ async function runLeg(
 ): Promise<'delivered' | 'later' | 'timeout'> {
     const { src, dst } = ls
     const { save } = relay
-    const p = await planLeg(chains, ls.index, src, dst, amountSD, false, !!relay.state.viaHop)
+    const p = await planLeg(chains, ls.index, src, dst, amountSD, false, !!relay.state.viaHop, assetsOf(relay.state))
     if (p.issues.length || !p.batch) throw new Error(p.issues.join('; '))
 
     if (legHashes(ls).length) await checkSentTxs(chains, ls, save)
@@ -700,13 +743,6 @@ async function runLeg(
     const byOwner = p.ownerSends || !!ls.txs
     const unsent = byOwner ? p.batch.legs.filter((l) => !ls.txs?.[l.symbol]) : ls.txHash ? [] : p.batch.legs
     if (unsent.length) {
-        const clash = inFlightElsewhere(relay.root, relay.file).find((o) => o.ls.dst === src || o.ls.dst === dst)
-        if (clash) {
-            throw new NeedsAction(
-                `${inFlightNote(clash)}, which this leg also uses. Legs are marked delivered by that wallet's ` +
-                    'balances, so let it land and rerun that run with --execute first'
-            )
-        }
         // The source holds this leg's tokens (the wallet, plus the owner on an owner-sent leg), and the hub can pay
         // its second legs. Read a few times before giving up: right after the previous leg lands, a load-balanced RPC
         // node can still answer an older block.
@@ -736,15 +772,12 @@ async function runLeg(
         if (byOwner) {
             await sendFromOwner(chains, signer, p, ls, unsent, save)
         } else {
-            const before = await walletBalances(chains, dst, p.dstTokens)
             try {
                 const receipt = await executeBatch(chains, signer, p.batch, (tx) => {
                     ls.route = p.batch?.route
                     ls.txHash = tx.hash
                     ls.nonce = tx.nonce
                     ls.sentAt = new Date().toISOString()
-                    ls.before = toStrings(before)
-                    ls.expected = toStrings(p.expected)
                     save()
                 })
                 console.log(`   confirmed in block ${receipt.blockNumber}: ${LZ_SCAN}${receipt.transactionHash}`)
@@ -764,15 +797,12 @@ async function runLeg(
         }
     }
 
-    // Wait until every asset landed; the timeout follows the leg's confirmation config.
+    // Wait until LayerZero Scan shows every message delivered; the timeout follows the leg's confirmation config.
     const hashes = legHashes(ls)
+    const assets = p.batch.legs.length
     const sentMs = Date.parse(ls.sentAt ?? new Date().toISOString())
-    const pendingAssets = (now: Record<string, BigNumber>) =>
-        Object.keys(p.dstTokens).filter((s) => now[s].sub(ls.before![s]).lt(ls.expected![s]))
-    const arrived = await walletBalances(chains, dst, p.dstTokens)
-        .then((now) => pendingAssets(now).length === 0)
-        .catch(() => false)
-    if (!arrived && p.expectedS > LONG_LEG_S) {
+    let lz = await lzDelivery(ls, assets)
+    if (!lz.done && p.expectedS > LONG_LEG_S) {
         console.log(
             `   this leg waits ~${fmtDuration(p.expectedS)} (${p.expectedDetail}); expected on ${nameOf(dst)} around ` +
                 `${new Date(sentMs + p.expectedS * 1000).toISOString()}. Rerun --execute after that (nothing is resent).`
@@ -783,35 +813,30 @@ async function runLeg(
     // Monotonic clock: the devcontainer VM can pause and jump the wall clock, which would end the wait early.
     const started = performance.now()
     let lastLog = 0
-    while (!arrived) {
-        const now = await walletBalances(chains, dst, p.dstTokens).catch(() => undefined)
-        if (now) {
-            const pending = pendingAssets(now)
-            if (!pending.length) break
-            if (performance.now() - lastLog > 60_000) {
-                lastLog = performance.now()
-                const mins = ((performance.now() - started) / 60_000).toFixed(1)
-                console.log(
-                    `   ${mins} min: waiting for ${pending.join(', ')} on ${nameOf(dst)}; ${await lzStatus(hashes)}`
-                )
-            }
+    while (!lz.done) {
+        if (performance.now() - lastLog > 60_000) {
+            lastLog = performance.now()
+            const mins = ((performance.now() - started) / 60_000).toFixed(1)
+            console.log(`   ${mins} min: waiting for delivery on ${nameOf(dst)}; ${lz.summary}`)
         }
         if (performance.now() - started > timeoutMs) {
             console.log(
                 `   timed out after ${Math.round(timeoutMs / 60_000)} min (expected ~${fmtDuration(p.expectedS)}). ` +
-                    `${await lzStatus(hashes)}\n   Check ${hashes.map((h) => LZ_SCAN + h).join(' ')}. On a spoke -> ` +
+                    `${lz.summary}\n   Check ${hashes.map((h) => LZ_SCAN + h).join(' ')}. On a spoke -> ` +
                     `spoke leg, a stuck compose on Fraxtal usually means the hub hop ran out of FRAX. ` +
                     `Rerun --execute to keep waiting (nothing is resent).`
             )
             return 'timeout'
         }
-        await sleep(15_000)
+        await sleep(LZ_POLL_MS)
+        lz = await lzDelivery(ls, assets)
     }
-    ls.deliveredAt = new Date().toISOString()
+    // LayerZero Scan's delivery time rather than now: a long leg is usually confirmed on a later run.
+    ls.deliveredAt = lz.deliveredAt ?? new Date().toISOString()
     save()
-    const mins = ((Date.parse(ls.deliveredAt) - sentMs) / 60_000).toFixed(1)
+    const took = fmtDuration((Date.parse(ls.deliveredAt) - sentMs) / 1000)
     console.log(
-        `   delivered: all ${ACTIVE_ASSETS.length} assets arrived on ${nameOf(dst)} (${mins} min after sending)`
+        `   delivered: LayerZero Scan shows all ${assets} messages to ${nameOf(dst)} delivered (${took} after sending)`
     )
     return 'delivered'
 }
@@ -877,18 +902,13 @@ export async function sendFromOwner(
         }
         // The hop refunds whatever the send doesn't use to the caller (the owner).
         const fee: BigNumber = await hop.quote(l.srcOft, dst, b.to, l.amountLD, 0, '0x', { from: OWNER })
-        const before = ls.before ? undefined : await walletBalances(chains, dst, p.dstTokens)
         try {
             const args = [l.srcOft, dst, b.to, l.amountLD]
             await ownerTx(`sendOFT ${l.symbol}`, hop, 'sendOFT', args, withBps(fee, FEE_BPS), (tx) => {
                 ls.route = b.route
                 ls.sender = 'owner'
                 ;(ls.txs ??= {})[l.symbol] = { txHash: tx.hash, nonce: tx.nonce }
-                if (before) {
-                    ls.sentAt = new Date().toISOString()
-                    ls.before = toStrings(before)
-                    ls.expected = toStrings(p.expected)
-                }
+                ls.sentAt ??= new Date().toISOString()
                 save()
             })
         } catch (e) {
@@ -990,9 +1010,9 @@ async function writeEvidence(root: string, state: RelayState) {
         '',
         `Route: ${state.route.map(nameOf).join(' -> ')}`,
         '',
-        `Each leg sends ${amount} of each of ${ACTIVE_ASSETS.join(', ')} from the source chain's dev FraxOFTWallet ` +
+        `Each leg sends ${amount} of ${assetsText(assetsOf(state))} from the source chain's dev FraxOFTWallet ` +
             `to the destination chain's dev wallet, in one batch tx signed by the owner ${OWNER}. A leg is ` +
-            'delivered once all five tokens arrived in the destination wallet. Legs between two spokes go through ' +
+            'delivered once LayerZero Scan shows every one of its messages delivered. Legs between two spokes go through ' +
             'HopV2 on Fraxtal, so each asset is two LayerZero messages: source -> Fraxtal, then Fraxtal -> destination.' +
             (state.viaHop
                 ? ' This run sends every leg through HopV2 (`--via-hop`): a leg from Fraxtal is sent by the hub hop ' +
@@ -1062,11 +1082,10 @@ async function writeEvidence(root: string, state: RelayState) {
                 for (const m of first) {
                     lines.push(row(m, hash))
                     if (m.pathway?.dstEid !== FRAXTAL_EID || ls.dst === FRAXTAL_EID) continue
-                    const compose = m.destination?.lzCompose?.txs?.[0]?.txHash
-                    const second = compose ? await lzMessages(compose) : []
-                    if (!compose || typeof second === 'string' || !second.length) {
-                        lines.push(`| | Fraxtal -> ${nameOf(ls.dst)} | not sent by the hub yet | | |`)
-                    } else for (const m2 of second) lines.push(row(m2, compose))
+                    const second = await hubSecond(m)
+                    if (!second || typeof second === 'string') {
+                        lines.push(`| | Fraxtal -> ${nameOf(ls.dst)} | ${second ?? 'not sent by the hub yet'} | | |`)
+                    } else for (const m2 of second.msgs) lines.push(row(m2, second.hash))
                 }
             }
         }
@@ -1078,20 +1097,21 @@ async function writeEvidence(root: string, state: RelayState) {
         }
         return lines
     })
-    const file = path.join(root, runFiles(state.route, !!state.viaHop).evidence)
+    const file = path.join(root, runFiles(state.route, !!state.viaHop, assetsOf(state)).evidence)
     fs.writeFileSync(file, [...out, ...sections.flat(), ''].join('\n'))
     return file
 }
 
-async function printStatus(root: string, route: number[], amountSD: BigNumber, viaHop: boolean) {
-    const file = path.join(root, runFiles(route, viaHop).state)
+async function printStatus(root: string, route: number[], amountSD: BigNumber, viaHop: boolean, assets: string[]) {
+    const file = path.join(root, runFiles(route, viaHop, assets).state)
     const saved = fs.existsSync(file)
     const state: RelayState = saved
         ? (JSON.parse(fs.readFileSync(file, 'utf8')) as RelayState)
-        : loadState(root, route, amountSD, true, viaHop).state
+        : loadState(root, route, amountSD, true, viaHop, assets).state
     if (saved) console.log(`Evidence: ${await writeEvidence(root, state)}`)
     console.log(
-        `${file}${saved ? '' : ' (nothing saved yet)'}\n${state.route.map(nameOf).join(' -> ')}, ${fmtUnits(BigNumber.from(state.amountSD), 6)} per asset`
+        `${file}${saved ? '' : ' (nothing saved yet)'}\n${state.route.map(nameOf).join(' -> ')}, ` +
+            `${fmtUnits(BigNumber.from(state.amountSD), 6)} of ${assetsText(assetsOf(state))} per leg`
     )
     for (const ls of state.legs) {
         const hashes = legHashes(ls)
@@ -1119,6 +1139,12 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
         types.string
     )
     .addOptionalParam('amount', 'Amount of each asset per leg, up to 6 decimals', '0.0001', types.string)
+    .addOptionalParam(
+        'tokens',
+        `Comma-separated assets to relay (default: all of ${ACTIVE_ASSETS.join(', ')}); a subset keeps its own progress and evidence files`,
+        undefined,
+        types.string
+    )
     .addOptionalParam('maxLegs', 'With --execute: run at most this many legs', undefined, types.int)
     .addOptionalParam(
         'resendLeg',
@@ -1141,6 +1167,7 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
             args: {
                 route?: string
                 amount: string
+                tokens?: string
                 maxLegs?: number
                 resendLeg?: number
                 viaHop: boolean
@@ -1155,12 +1182,13 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
             const route = parseRoute(args.route ?? DEFAULT_ROUTE.join(','))
             const amountSD = toSharedDecimals(args.amount)
             if (amountSD.isZero()) throw new Error('--amount must be positive')
+            const assets = parseTokens(args.tokens)
             for (const eid of route) chains.configOf(eid)
 
             const { viaHop } = args
-            if (args.status) return await printStatus(root, route, amountSD, viaHop)
+            if (args.status) return await printStatus(root, route, amountSD, viaHop, assets)
             if (args.resendLeg !== undefined && !args.execute) throw new Error('--resend-leg only works with --execute')
-            const relay = args.execute ? loadState(root, route, amountSD, args.reset, viaHop) : undefined
+            const relay = args.execute ? loadState(root, route, amountSD, args.reset, viaHop, assets) : undefined
             if (relay && args.resendLeg !== undefined) {
                 const ls = relay.state.legs[args.resendLeg - 1]
                 if (!ls)
@@ -1182,17 +1210,12 @@ task('frax:wallet:smoketest', 'Relay all active assets around a ring of mesh cha
                 .slice(1)
                 .map((dst, i) => ({ i, src: route[i], dst }))
                 .filter((l) => !relay?.state.legs[l.i].deliveredAt)
-            if (!legs.length) return await printStatus(root, route, amountSD, viaHop)
+            if (!legs.length) return await printStatus(root, route, amountSD, viaHop, assets)
             console.log(`Planning ${legs.length} legs...`)
-            const plans = await mapLimit(legs, 4, (l) => planLeg(chains, l.i, l.src, l.dst, amountSD, true, viaHop))
-            const { problems } = await report(chains, route, amountSD, plans)
-            const ownFile = path.join(root, runFiles(route, viaHop).state)
-            for (const o of inFlightElsewhere(root, ownFile).filter((x) => route.includes(x.ls.dst))) {
-                console.log(
-                    `Note: ${inFlightNote(o)}. --execute stops before any leg here that uses that wallet until that ` +
-                        'run marks it delivered.'
-                )
-            }
+            const plans = await mapLimit(legs, 4, (l) =>
+                planLeg(chains, l.i, l.src, l.dst, amountSD, true, viaHop, assets)
+            )
+            const { problems } = await report(chains, route, amountSD, plans, assets)
 
             if (!relay) {
                 console.log('\nDry run: nothing sent. Add --execute to send (start with --max-legs 1 as a canary).')

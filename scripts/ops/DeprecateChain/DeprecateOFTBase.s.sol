@@ -27,6 +27,7 @@ interface IUlnAppConfigLike {
 ///         Subclasses override run() to control iteration strategy:
 ///         - DeprecateChain: iterate all tokens for a single chain
 ///         - DeprecateToken: iterate all chains for a single token
+///         - DeprecateLegacyChain: DeprecateChain over the legacy (non-upgradeable) OFT set
 ///
 ///         For each (source chain, peer, token) triplet, every connection setting that
 ///         `DeployFraxOFTProtocol` wrote at connect-time is reset only when that exact
@@ -61,7 +62,7 @@ abstract contract DeprecateOFTBase is DeployFraxOFTProtocol {
     SerializedTx[] public ownerScopedSerializedTxs;
     address public ownerScopedTxOwner;
 
-    function _tokenNameForIndex(uint256 _idx) internal pure returns (string memory) {
+    function _tokenNameForIndex(uint256 _idx) internal pure virtual returns (string memory) {
         if (_idx == uint256(Token.WFRAX)) return "WFRAX";
         if (_idx == uint256(Token.SFRXUSD)) return "SFRXUSD";
         if (_idx == uint256(Token.SFRXETH)) return "SFRXETH";
@@ -74,6 +75,16 @@ abstract contract DeprecateOFTBase is DeployFraxOFTProtocol {
     /// @dev Subclasses override to provide the output directory path.
     function outputDir() public view virtual returns (string memory);
 
+    /// @dev Non-EVM chain ids are JSON-only placeholders, so those peers are named by LayerZero EID.
+    function _outputPeerId() internal view returns (uint256) {
+        for (uint256 i = 0; i < nonEvmConfigs.length; i++) {
+            if (nonEvmConfigs[i].chainid == peerConfig.chainid && nonEvmConfigs[i].eid == peerConfig.eid) {
+                return peerConfig.eid;
+            }
+        }
+        return peerConfig.chainid;
+    }
+
     /// @dev Default filename implementation; subclasses can override if needed.
     function filename() public view virtual override returns (string memory) {
         string memory base = outputDir();
@@ -84,7 +95,7 @@ abstract contract DeprecateOFTBase is DeployFraxOFTProtocol {
             "Deprecate-",
             simulateConfig.chainid.toString(),
             "-",
-            peerConfig.chainid.toString(),
+            _outputPeerId().toString(),
             "-",
             tokenPart,
             ".json"
@@ -100,7 +111,7 @@ abstract contract DeprecateOFTBase is DeployFraxOFTProtocol {
             "Deprecate-",
             simulateConfig.chainid.toString(),
             "-",
-            peerConfig.chainid.toString(),
+            _outputPeerId().toString(),
             "-",
             tokenPart,
             "-owner-",
@@ -283,6 +294,7 @@ abstract contract DeprecateOFTBase is DeployFraxOFTProtocol {
 
     function _resetReceiveLibraryToDefaultIfNeeded(L0Config memory _connectedConfig, address _connectedOft, uint32 _eid)
         internal
+        virtual
     {
         IMessageLibManager endpoint = IMessageLibManager(_connectedConfig.endpoint);
 
@@ -444,7 +456,12 @@ abstract contract DeprecateOFTBase is DeployFraxOFTProtocol {
         }
     }
 
-    function _expectedPeerForConfig(L0Config memory _peer, uint256 _tokenIndex) internal view returns (bytes32) {
+    function _expectedPeerForConfig(L0Config memory _peer, uint256 _tokenIndex)
+        internal
+        view
+        virtual
+        returns (bytes32)
+    {
         (bool isNonEvm, bytes32 nonEvmPeer) = _tryGetNonEvmPeer(_peer, _tokenIndex);
         if (isNonEvm) return nonEvmPeer;
 

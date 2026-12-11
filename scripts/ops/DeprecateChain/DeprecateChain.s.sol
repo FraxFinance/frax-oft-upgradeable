@@ -36,17 +36,6 @@ contract DeprecateChain is DeprecateOFTBase {
         return string.concat(root, "/scripts/ops/DeprecateChain/txs/deprecate-", deprecateChainId.toString(), "/");
     }
 
-    /// @dev Non-EVM chain ids are JSON-only placeholders. Use the real LayerZero
-    ///      EID in filenames so generated batches retain the existing convention.
-    function _outputPeerId() internal view returns (uint256) {
-        for (uint256 i = 0; i < nonEvmConfigs.length; i++) {
-            if (nonEvmConfigs[i].chainid == peerConfig.chainid && nonEvmConfigs[i].eid == peerConfig.eid) {
-                return peerConfig.eid;
-            }
-        }
-        return peerConfig.chainid;
-    }
-
     function setUp() public override {
         super.setUp();
         deprecateChainId = vm.envOr("DEPRECATE_CHAIN_ID", broadcastConfig.chainid);

@@ -3,12 +3,12 @@ pragma solidity ^0.8.0;
 
 import "./DeprecateChain.s.sol";
 
-/// @notice DeprecateChain for the legacy (non-upgradeable) OFT set: disconnects one chain from the
-///         L0Config `Legacy` chains (Ethereum, Metis, Blast, Base).
+/// @notice DeprecateChain for the legacy OFT sets: disconnects one chain from the L0Config `Legacy`
+///         chains (Ethereum, Metis, Blast, Base) and from Fraxtal.
 ///
 ///         Differences from DeprecateChain:
-///           - OFTs are L0Constants' `ethLockboxesLegacy`, at the same address on every legacy chain,
-///             so an EVM peer is expected to be the OFT's own address
+///           - OFTs on the `Legacy` chains are L0Constants' `ethLockboxesLegacy`, at the same address
+///             on each of them; on Fraxtal they are the OFTs its lockboxes replaced
 ///           - the Solana peers are the legacy program's OFT stores, which NonEvmPeers.json does not hold
 ///           - the receive library is pinned to BlockedMessageLib instead of reset to DEFAULT, so
 ///             nothing from the chain can be verified again even if a peer were restored
@@ -16,31 +16,46 @@ import "./DeprecateChain.s.sol";
 ///
 ///         The current OFT set is untouched. Settings that are already reset produce no call.
 ///
-/// Usage (Solana, from Ethereum):
-///   DEPRECATE_CHAIN_ID=111111111 TARGET_CHAIN_ID=1 \
+/// Usage (Solana; set TARGET_CHAIN_ID to generate for one chain only):
+///   DEPRECATE_CHAIN_ID=111111111 \
 ///     forge script scripts/ops/DeprecateChain/DeprecateLegacyChain.s.sol --ffi
 ///
 /// Env vars: those of DeprecateChain, plus
-///   RPC_URL_<chainid>  Overrides a legacy chain's L0Config RPC.
+///   RPC_URL_<chainid>  Overrides a chain's L0Config RPC. One dead RPC stops the whole run.
 contract DeprecateLegacyChain is DeprecateChain {
     using Strings for uint256;
 
+    uint256 internal constant FRAXTAL_CHAIN_ID = 252;
     uint256 internal constant SOLANA_EID = 30168;
 
-    /// @dev DeprecateChain iterates `proxyConfigs`, so the legacy chains take their place.
+    /// @dev DeprecateChain iterates `proxyConfigs`, so the legacy chains and Fraxtal take their place.
     function loadJsonConfig() public override {
         super.loadJsonConfig();
 
+        L0Config memory fraxtalConfig;
+        for (uint256 i = 0; i < proxyConfigs.length; i++) {
+            if (proxyConfigs[i].chainid == FRAXTAL_CHAIN_ID) fraxtalConfig = proxyConfigs[i];
+        }
+        require(fraxtalConfig.chainid == FRAXTAL_CHAIN_ID, "Fraxtal not found in Proxy configs");
+
         delete proxyConfigs;
         for (uint256 i = 0; i < legacyConfigs.length; i++) {
-            L0Config memory config = legacyConfigs[i];
-            config.RPC = vm.envOr(string.concat("RPC_URL_", config.chainid.toString()), config.RPC);
-            proxyConfigs.push(config);
+            _pushChain(legacyConfigs[i]);
         }
+        _pushChain(fraxtalConfig);
+    }
+
+    function _pushChain(L0Config memory _config) internal {
+        _config.RPC = vm.envOr(string.concat("RPC_URL_", _config.chainid.toString()), _config.RPC);
+        proxyConfigs.push(_config);
+    }
+
+    function _legacyOfts(uint256 _chainId) internal view returns (address[] memory) {
+        return _chainId == FRAXTAL_CHAIN_ID ? expectedProxyOfts : ethLockboxesLegacy;
     }
 
     function _populateConnectedOfts() public override {
-        connectedOfts = ethLockboxesLegacy;
+        connectedOfts = _legacyOfts(simulateConfig.chainid);
     }
 
     function _tokenNameForIndex(uint256 _idx) internal pure override returns (string memory) {
@@ -63,7 +78,7 @@ contract DeprecateLegacyChain is DeprecateChain {
             if (nonEvmConfigs[i].eid != _peer.eid) continue;
             return _peer.eid == SOLANA_EID ? _legacySolanaPeer(_tokenIndex) : bytes32(0);
         }
-        return addressToBytes32(connectedOfts[_tokenIndex]);
+        return addressToBytes32(_legacyOfts(_peer.chainid)[_tokenIndex]);
     }
 
     /// @dev OFT stores of the legacy Solana program DBQQ2NrApPx8uarKmBtZGTg6jsPk4ya2Mi2hRKZvV2tY.

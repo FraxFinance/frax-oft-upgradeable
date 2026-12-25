@@ -102,7 +102,7 @@ Registering first matters. The first write of a lane's state also adds the eid t
 Arm in three rounds, so that a chain's inbound limit never goes live before the outbound limit on the other end of that lane:
 
 1. **Fraxtal, outbound only.** Run `run` on Fraxtal with `RATE_LIMITS_OUTBOUND_ONLY=true`. This also registers all of Fraxtal's lanes.
-2. **Every spoke, both directions.** Run `run` on each spoke, and `runRemote` for 5031 and 324. A spoke's inbound (lane + 10%) is above Fraxtal's outbound to it, which is already live.
+2. **Every spoke, both directions.** Run `run` on each spoke, `runRemote` for 5031 and 324, and the Solana task (see Solana). A spoke's inbound (lane + 10%) is above Fraxtal's outbound to it, which is already live.
 3. **Fraxtal, both directions.** Run `run` on Fraxtal again, which adds inbound. Every spoke's outbound is live by then.
 
 After each round, run `checkAll`. After round 1, check Fraxtal with `check` and `RATE_LIMITS_OUTBOUND_ONLY=true` instead.
@@ -113,7 +113,6 @@ Before round 1:
   - If the amount is above what Fraxtal's outbound bucket to the destination has left, the compose reverts. The tokens sit in the hop until someone retries the compose at Fraxtal's endpoint.
   - If the amount is above that lane's limit outright, no retry can succeed, and the hop admin has to recover the tokens.
   - Frontends and route APIs should cap hop transfers at the lower of the two lanes' limits, or better at what is left of them.
-- **Solana.** See below.
 - **Large moves by the team**, such as moving liquidity between chains. A move above a lane's limit needs a temporary raise on both ends of the lane, or several windows.
 
 ## Changing a limit
@@ -122,27 +121,51 @@ Edit the table and run the tests (below). Then `run` the two chains of each lane
 
 Each run sets both directions. Between the two executions, one side's outbound can be above the other side's inbound, so a transfer above the old limit can wait at the destination until it is retried. To avoid that window, repeat the three rounds on the chains involved, with `RATE_LIMITS_TOKENS` set to the token. Round 1 then turns Fraxtal's inbound off for that token until round 3.
 
+For the Solana lane, run the Solana task again after round 1: it follows Fraxtal.
+
 ## Emergencies
 
 - **A limit is blocking legitimate transfers.** Run `disable` on the chain whose limit is in the way: the destination for a delivery waiting at its endpoint, or the source for a send that reverts. Set `RATE_LIMITS_TOKENS` to narrow it to one token.
   - The batch is one call per OFT and keeps every config and its usage.
   - Afterwards, retry the waiting deliveries at the destination endpoint.
   - `run` turns enforcement back on.
+- **On Solana**, the Solana task with `--remove` deletes both buckets, and running it again without the flag sets them back.
 - **A narrower fix:** raise that one lane in the table and `run`.
 
 ## Solana
 
-Solana's OFT program has its own buckets per peer (`capacity` and `refill_per_second` in the peer config). The program's admin sets them through Squads with `set_peer_config`. This folder does not build those transactions.
+The Solana OFTs peer only Fraxtal, and Solana's OFT program keeps its own two buckets per peer. [`tasks/solana/setRateLimitsSquad.ts`](../../../tasks/solana/setRateLimitsSquad.ts) sets them like an EVM spoke: outbound gets the lane limit and inbound 10% more, on the same window.
 
-To read them, use `npx hardhat lz:oft:solana:get-rate-limits` with `--eid 30168 --dst-eid 30255`. The mint, program id and OFT store of each token are in `deployments/solana-mainnet/`.
+The task reads the lane limit from what Fraxtal enforces for Solana (eid 30168). So it runs in round 2, after round 1 has executed, and refuses before that.
 
-Fraxtal's side of the Solana lane is set here, at the floor. If Solana has no outbound limit, a Solana transfer above Fraxtal's inbound limit waits at Fraxtal's endpoint after round 3.
+```bash
+# Plan and simulate as the OFT admin (the Squads vault), without writing files. This is also the Solana check.
+npx hardhat lz:oft:solana:rate-limits:squads --dry-run
 
-To limit Solana the same way, set these between rounds 1 and 3, in the mint's base units:
+# Write txs/RateLimits-111111111-apply-<token>.txt: one Squads transaction per token
+npx hardhat lz:oft:solana:rate-limits:squads
 
-- outbound capacity: the floor;
-- inbound capacity: the floor + 10%;
-- refill: capacity / 28,800 per second, so each bucket refills over 8 hours.
+# Emergency: remove both buckets
+npx hardhat lz:oft:solana:rate-limits:squads --remove
+```
+
+Import each file into Squads as a base58 transaction. Before a file is written, its transaction is simulated as the admin and the resulting peer config is checked.
+
+| Option | Effect |
+| --- | --- |
+| `--tokens frxUSD,sfrxUSD` | Only these tokens. |
+| `--squads-authority <vault>` | Refuse if the OFT admin is a different account. |
+| `--fraxtal-rpc <url>` | Fraxtal RPC, in place of the one in `scripts/L0Config.json`. |
+| `--out-dir <dir>` | Write the files somewhere else. |
+
+Solana's buckets work differently from the EVM limiter:
+
+- **They measure net flow.** A send refills the inbound bucket, and a delivery refills the outbound bucket. So a holder who receives tokens can send that much more within the window, on top of the outbound limit.
+  - Fraxtal counts each direction on its own. If more than the lane limit + 10% leaves Solana within 8 hours, round trips included, the rest waits at Fraxtal's endpoint until the bucket refills and someone retries it.
+  - Fraxtal's inbound limit still caps what a compromised Solana lane can move to Fraxtal.
+- **Setting a bucket fills it.** A change resets that bucket's usage, so a lowered limit starts with a full bucket. The task only sends the directions that change.
+
+`npx hardhat lz:oft:solana:get-rate-limits` reads one token's buckets. The mint, program id and OFT store of each token are in `deployments/solana-mainnet/`.
 
 ## A new chain
 
@@ -161,7 +184,7 @@ A new lane gets the floor unless the table names it.
 - a lane that was never registered, such as a newly peered chain;
 - a global switch left off.
 
-It returns the number of chains that differ or could not be read.
+It returns the number of chains that differ or could not be read. For Solana, run the Solana task with `--dry-run`: it prints each bucket and whether it matches Fraxtal.
 
 On chain:
 

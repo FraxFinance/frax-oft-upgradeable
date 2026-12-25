@@ -171,7 +171,7 @@ contract RateLimits is BaseL0Script {
                 ++failing;
             }
         }
-        console.log("Solana keeps its own limits in its OFT program: read them with lz:oft:solana:get-rate-limits.");
+        console.log("Solana keeps its own limits in its OFT program: check them with lz:oft:solana:rate-limits:squads --dry-run.");
         if (failing == 0) console.log("Every chain matches the table.");
         if (bytes(differ).length != 0) console.log(string.concat("DRIFT on chains:", differ));
         if (bytes(unread).length != 0) console.log(string.concat("Not read:", unread));

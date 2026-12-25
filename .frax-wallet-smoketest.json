@@ -1,0 +1,616 @@
+{
+  "route": [
+    30255,
+    30375,
+    30280,
+    30125,
+    30367,
+    30109,
+    30416,
+    30396,
+    30339,
+    30110,
+    30320,
+    30332,
+    30319,
+    30101,
+    30106,
+    30184,
+    30183,
+    30380,
+    30165,
+    30390,
+    30111,
+    30102,
+    30410,
+    30274,
+    30255
+  ],
+  "amountSD": "100",
+  "legs": [
+    {
+      "index": 0,
+      "src": 30255,
+      "dst": 30375,
+      "route": "direct",
+      "txHash": "0x4441443b0cfa9c546b1bc77eb1380315802617291b871ab727b2c6ea7283825a",
+      "nonce": 363,
+      "sentAt": "2026-12-02T01:49:02.853Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T01:50:31.155Z"
+    },
+    {
+      "index": 1,
+      "src": 30375,
+      "dst": 30280,
+      "route": "hop",
+      "txHash": "0xc18ca77502e76280ff9c708aeb99272e4eb2e3aa7152716cedec45e193134f12",
+      "nonce": 167,
+      "sentAt": "2026-12-02T20:22:48.928Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T20:28:19.275Z"
+    },
+    {
+      "index": 2,
+      "src": 30280,
+      "dst": 30125,
+      "route": "hop",
+      "txHash": "0x3e45d461e5b50d3c3b438c89c24bb4c2e7063ad63a3e4845536eb030126d6b76",
+      "nonce": 267,
+      "sentAt": "2026-12-02T20:29:52.382Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T20:31:32.352Z"
+    },
+    {
+      "index": 3,
+      "src": 30125,
+      "dst": 30367,
+      "route": "hop",
+      "txHash": "0xaf547c937b8d1fb32c5ca9b005ed1e8552168bcd7d74767eefdcaf846e96f1e1",
+      "nonce": 13,
+      "sentAt": "2026-12-02T20:31:43.453Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T20:35:50.880Z"
+    },
+    {
+      "index": 4,
+      "src": 30367,
+      "dst": 30109,
+      "route": "hop",
+      "txHash": "0x26da96acfa7296fdbd224c130d2e99368f8069dcbf5ee441768ccf40828fc7da",
+      "nonce": 179,
+      "sentAt": "2026-12-02T20:36:02.821Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T20:38:52.501Z"
+    },
+    {
+      "index": 5,
+      "src": 30109,
+      "dst": 30416,
+      "route": "hop",
+      "txHash": "0xf2586d8a142eb263dafc78306d3408e01695fd7513d974e707be51b8bfae8436",
+      "nonce": 219,
+      "sentAt": "2026-12-02T21:07:39.005Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T21:15:09.276Z"
+    },
+    {
+      "index": 6,
+      "src": 30416,
+      "dst": 30396,
+      "route": "hop",
+      "txHash": "0x1ae91dc4fc5660a2332cbf83d0ac0b0420ded246916c751fbe7785dc1a9ecdb1",
+      "nonce": 11,
+      "sentAt": "2026-12-02T21:15:16.356Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T21:20:09.008Z"
+    },
+    {
+      "index": 7,
+      "src": 30396,
+      "dst": 30339,
+      "route": "hop",
+      "txHash": "0x4ace55b559e40921cba9ef86d0a4cd4ef164050954f73d95ff38231d0b0ce315",
+      "nonce": 9,
+      "sentAt": "2026-12-02T21:20:19.289Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:00:37.110Z"
+    },
+    {
+      "index": 8,
+      "src": 30339,
+      "dst": 30110,
+      "route": "hop",
+      "txHash": "0xeea5841cb3c6f67502c97900fe4278b9030015dd1dfb566d99a2bfd1cf3107b4",
+      "nonce": 227,
+      "sentAt": "2026-12-02T23:00:46.260Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:07:31.833Z"
+    },
+    {
+      "index": 9,
+      "src": 30110,
+      "dst": 30320,
+      "route": "hop",
+      "txHash": "0xc2c3bfbf2cb6590f057b300c87a905a34982de8671c2945e28d7a5d047885ed5",
+      "nonce": 220,
+      "sentAt": "2026-12-02T23:07:37.092Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:12:19.679Z"
+    },
+    {
+      "index": 10,
+      "src": 30320,
+      "dst": 30332,
+      "route": "hop",
+      "txHash": "0x22c36190c78a64b08e921a3504e095f238c83bd5bcbe726fecfabf4892a835a9",
+      "nonce": 239,
+      "sentAt": "2026-12-02T23:12:27.738Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:18:43.029Z"
+    },
+    {
+      "index": 11,
+      "src": 30332,
+      "dst": 30319,
+      "route": "hop",
+      "txHash": "0x4241589bfd1af89254bcb6631f1031d6e54f145158eb5ab52fd0ee8471558441",
+      "nonce": 218,
+      "sentAt": "2026-12-02T23:18:53.347Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:21:01.770Z"
+    },
+    {
+      "index": 12,
+      "src": 30319,
+      "dst": 30101,
+      "route": "hop",
+      "txHash": "0x3be81c9405486d032d78730efc1dddcf6177d8534151d0a4c3177e8b0d20ea5a",
+      "nonce": 187,
+      "sentAt": "2026-12-02T23:21:06.385Z",
+      "before": {
+        "WFRAX": "10000000000000",
+        "sfrxUSD": "10000000000000",
+        "sfrxETH": "10000000000000",
+        "frxUSD": "1000010000000000000",
+        "frxETH": "10000000000000"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:26:16.227Z"
+    },
+    {
+      "index": 13,
+      "src": 30101,
+      "dst": 30106,
+      "route": "hop",
+      "txHash": "0x32f8b2e58dec52e2036bbb86d9e3b3a06aff39bdbc854cb41c7cdb28f3accead",
+      "nonce": 240,
+      "sentAt": "2026-12-02T23:26:21.109Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:33:03.334Z"
+    },
+    {
+      "index": 14,
+      "src": 30106,
+      "dst": 30184,
+      "route": "hop",
+      "txHash": "0xfcb589305499e64a4cb1ad0c1fbf9bf15a085827cd9740c0b4ab42a1b9d08282",
+      "nonce": 215,
+      "sentAt": "2026-12-02T23:33:08.296Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:37:04.360Z"
+    },
+    {
+      "index": 15,
+      "src": 30184,
+      "dst": 30183,
+      "route": "hop",
+      "txHash": "0x44a8e6a1faf6e7d447976960965609a6202a8eff89bd0166f0c6e0b80f78ffdb",
+      "nonce": 238,
+      "sentAt": "2026-12-02T23:38:36.998Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-02T23:43:04.430Z"
+    },
+    {
+      "index": 16,
+      "src": 30183,
+      "dst": 30380,
+      "route": "hop",
+      "txHash": "0x0ea0cfd1cda3e139f4ccdd5f80ad64b298553e6c1f11eb8f7deb26143da7c63b",
+      "nonce": 247,
+      "sentAt": "2026-12-03T00:17:18.067Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-03T00:22:16.474Z"
+    },
+    {
+      "index": 17,
+      "src": 30380,
+      "dst": 30165,
+      "route": "hop",
+      "txHash": "0x80d1573710cc8aa4cf84dddf8529e49a48045c960d9bccedd5cf7148a75861d9",
+      "nonce": 34,
+      "sentAt": "2026-12-03T00:22:21.498Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-03T00:27:20.139Z"
+    },
+    {
+      "index": 18,
+      "src": 30165,
+      "dst": 30390,
+      "route": "hop",
+      "txHash": "0x64f19d5b56150036afc4e17c2201b069fdfc92edda1431898026748a00419377",
+      "nonce": 183,
+      "sentAt": "2026-12-03T00:27:31.212Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-03T00:31:28.929Z"
+    },
+    {
+      "index": 19,
+      "src": 30390,
+      "dst": 30111,
+      "route": "hop",
+      "txHash": "0x8aee517aadfca4871da1943fb1dea0818f96f0c33f54d617a58b854306bb4b84",
+      "nonce": 22,
+      "sentAt": "2026-12-03T00:31:37.488Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-03T00:36:09.424Z"
+    },
+    {
+      "index": 20,
+      "src": 30111,
+      "dst": 30102,
+      "route": "hop",
+      "attempts": [
+        {
+          "txHash": "0x497322ff04cd9e1504530a4ff9b354800c6c5eed2470460bb43dbdb5b3b695de",
+          "nonce": 194,
+          "outcome": "dropped",
+          "at": "2026-12-03T01:14:43.383Z"
+        }
+      ],
+      "txHash": "0xa9ef2bccbbabdf21ddd4d1cf2a52f29e9c6cf80c337cefcedb44aa3048b8409a",
+      "nonce": 194,
+      "sentAt": "2026-12-03T01:14:45.932Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-03T01:19:54.305Z"
+    },
+    {
+      "index": 21,
+      "src": 30102,
+      "dst": 30410,
+      "route": "hop",
+      "txHash": "0x826c4be5bbe83dcdba07cab6ee9f353f01554a5b9f6dbb8e5ae1a74cd3e0652a",
+      "nonce": 220,
+      "sentAt": "2026-12-03T01:19:58.819Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-03T01:24:41.105Z"
+    },
+    {
+      "index": 22,
+      "src": 30410,
+      "dst": 30274,
+      "route": "hop",
+      "txHash": "0x21434478e6813a293a7d0ba161578a68fb8a621b672cbb082515199641e83df8",
+      "nonce": 334,
+      "sentAt": "2026-12-03T01:24:55.903Z",
+      "before": {
+        "WFRAX": "0",
+        "sfrxUSD": "0",
+        "sfrxETH": "0",
+        "frxUSD": "0",
+        "frxETH": "0"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-03T01:28:34.693Z"
+    },
+    {
+      "index": 23,
+      "src": 30274,
+      "dst": 30255,
+      "route": "direct",
+      "txHash": "0xf7e92140015eb8d47aad8530b06155ce943aa0d4daf1116f472546da62a550d8",
+      "nonce": 200,
+      "sentAt": "2026-12-03T01:28:45.177Z",
+      "before": {
+        "WFRAX": "304183526909976043",
+        "sfrxUSD": "779000000000000",
+        "sfrxETH": "17957718042992",
+        "frxUSD": "999779000000000000",
+        "frxETH": "779000000000000"
+      },
+      "expected": {
+        "WFRAX": "100000000000000",
+        "sfrxUSD": "100000000000000",
+        "sfrxETH": "100000000000000",
+        "frxUSD": "100000000000000",
+        "frxETH": "100000000000000"
+      },
+      "deliveredAt": "2026-12-05T15:59:11.000Z"
+    }
+  ]
+}

@@ -561,6 +561,12 @@ contract DeployFraxOFTProtocol is SetDVNs, SetRateLimits, BaseL0Script {
         bytes memory somniaOptionsTypeOne = OptionsBuilder.newOptions().addExecutorLzReceiveOption(1_000_000, 0);
         bytes memory somniaOptionsTypeTwo = OptionsBuilder.newOptions().addExecutorLzReceiveOption(1_500_000, 0);
 
+        // Ethereum-specific enforced options (higher gas): under EIP-8037/8038 a new storage slot costs 110,020 gas,
+        // so a delivery to a new holder or a Hop compose receive needs more than 200k/250k.
+        // Legacy FXS (ethFraxLockboxLegacy) writes vote checkpoints and needs 700k/850k, more than these values.
+        bytes memory ethereumOptionsTypeOne = OptionsBuilder.newOptions().addExecutorLzReceiveOption(350_000, 0);
+        bytes memory ethereumOptionsTypeTwo = OptionsBuilder.newOptions().addExecutorLzReceiveOption(450_000, 0);
+
         // Build enforced options for each chain
         for (uint256 c=0; c<_configs.length; c++) {            
             // cannot set enforced options to self
@@ -573,6 +579,9 @@ contract DeployFraxOFTProtocol is SetDVNs, SetRateLimits, BaseL0Script {
             } else if (_configs[c].eid == 30380) {
                 enforcedOptionParams.push(EnforcedOptionParam(uint32(_configs[c].eid), 1, somniaOptionsTypeOne));
                 enforcedOptionParams.push(EnforcedOptionParam(uint32(_configs[c].eid), 2, somniaOptionsTypeTwo));
+            } else if (_configs[c].eid == 30101) {
+                enforcedOptionParams.push(EnforcedOptionParam(uint32(_configs[c].eid), 1, ethereumOptionsTypeOne));
+                enforcedOptionParams.push(EnforcedOptionParam(uint32(_configs[c].eid), 2, ethereumOptionsTypeTwo));
             } else {
                 enforcedOptionParams.push(EnforcedOptionParam(uint32(_configs[c].eid), 1, _optionsTypeOne));
                 enforcedOptionParams.push(EnforcedOptionParam(uint32(_configs[c].eid), 2, _optionsTypeTwo));

@@ -15,6 +15,11 @@ import { UlnConfig } from "@fraxfinance/layerzero-v2-upgradeable/messagelib/cont
 import { BaseInherited } from "./BaseInherited.sol";
 import { Script } from "forge-std/Script.sol";
 
+/// @dev ULN302 getter for the config an OApp stored, without LayerZero's default merged in.
+interface IUlnAppConfigReader {
+    function getAppUlnConfig(address _oapp, uint32 _remoteEid) external view returns (UlnConfig memory);
+}
+
 contract SetDVNs is BaseInherited, Script {
     using Strings for uint256;
     using stdJson for string;
@@ -81,14 +86,10 @@ contract SetDVNs is BaseInherited, Script {
         address _lib,
         address _oft
     ) public virtual {
-        // get the current DVN stack for the given oft and library
-        bytes memory currentUlnConfigBytes = IMessageLibManager(_srcConfig.endpoint).getConfig({
-            _oapp: _oft,
-            _lib: _lib,
-            _eid: uint32(_dstConfig.eid),
-            _configType: Constant.CONFIG_TYPE_ULN
-        });
-        UlnConfig memory currentUlnConfig = abi.decode(currentUlnConfigBytes, (UlnConfig));
+        // get the config the oft stored for the given library. endpoint.getConfig() returns it merged with
+        // LayerZero's default, where a NIL optional DVN count reads as 0, so it cannot be compared with the
+        // desired config below
+        UlnConfig memory currentUlnConfig = IUlnAppConfigReader(_lib).getAppUlnConfig(_oft, uint32(_dstConfig.eid));
 
         // generate the DVN stack as defined in the config
         address[] memory desiredDVNs = craftDvnStack({

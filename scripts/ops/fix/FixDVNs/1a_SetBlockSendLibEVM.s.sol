@@ -61,6 +61,7 @@ contract SetBlockSendLib is FixDVNsInherited {
     }
 
     function hasPeer(address _oft, L0Config memory _dstConfig) internal view returns (bool) {
+        if (_oft == address(0)) return false; // a token slot the chain never deployed
         bytes32 peer = IOAppCore(_oft).peers(uint32(_dstConfig.eid));
         return peer != bytes32(0);
     }

@@ -40,6 +40,24 @@ contract FixDVNsInherited is DeployFraxOFTProtocol {
         return _chainId == 324 || _chainId == 2741;
     }
 
+    /// @dev The connected OFTs with a peer on `_dstConfig`. A token slot the chain never deployed (zero address) and
+    ///      an OFT without that peer (a retired token such as FPI) are not on the lane, so their config is left as is.
+    function connectedOftsWithPeer(L0Config memory _dstConfig) internal view returns (address[] memory ofts) {
+        bool[] memory onLane = new bool[](connectedOfts.length);
+        uint256 count = 0;
+        for (uint256 i = 0; i < connectedOfts.length; i++) {
+            address oft = connectedOfts[i];
+            onLane[i] = oft != address(0) && IOAppCore(oft).peers(uint32(_dstConfig.eid)) != bytes32(0);
+            if (onLane[i]) count++;
+        }
+
+        ofts = new address[](count);
+        count = 0;
+        for (uint256 i = 0; i < connectedOfts.length; i++) {
+            if (onLane[i]) ofts[count++] = connectedOfts[i];
+        }
+    }
+
     function matchesSource(L0Config memory _config) public view returns (bool) {
         if (sourceChainId != 0 && _config.chainid != sourceChainId) return false;
         return true;

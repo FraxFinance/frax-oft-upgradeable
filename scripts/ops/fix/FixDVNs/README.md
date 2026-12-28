@@ -63,6 +63,8 @@ SOURCE_CHAIN_ID=252 DST_CHAIN_ID=111111111 forge script scripts/ops/fix/FixDVNs/
 
 The `3*_SetSendLib*` simulations may hit `LZ_SameValue()` before the corresponding `1*_SetBlockSendLib*` transactions execute onchain. The restore transactions are intended to execute after the blocked-send-library transactions.
 
+A `2*_FixDVNs*` forge script writes no JSON for a route whose OFTs already store the wanted ULN config. Such a route needs no `1*` batch, and a `3*` batch only if its send library is still blocked.
+
 Commit generated JSON from `generated/canary-nethermind/` when it is ready for signer review.
 
 ## Frax DVN Rollout

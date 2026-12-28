@@ -33,19 +33,13 @@ contract FixDVNs is FixDVNsInherited {
         for (uint256 i = 0; i < nonEvmConfigs.length; i++) {
             if (nonEvmConfigs[i].chainid != 22222222 && nonEvmConfigs[i].chainid != 33333333) continue; // only consider aptos, movement
             if (!matchesNonEvmDestination(_config, nonEvmConfigs[i])) continue;
-            // skip if peer is not set for one OFT, which means all OFTs
-            if (!hasPeer(connectedOfts[0], nonEvmConfigs[i])) {
-                continue;
-            }
+
+            address[] memory ofts = connectedOftsWithPeer(nonEvmConfigs[i]);
+            if (ofts.length == 0) continue;
 
             L0Config[] memory tempConfigs = new L0Config[](1);
             tempConfigs[0] = nonEvmConfigs[i];
-            setDVNs({_connectedConfig: _config, _connectedOfts: connectedOfts, _configs: tempConfigs});
+            setDVNs({_connectedConfig: _config, _connectedOfts: ofts, _configs: tempConfigs});
         }
-    }
-
-    function hasPeer(address _oft, L0Config memory _dstConfig) internal view returns (bool) {
-        bytes32 peer = IOAppCore(_oft).peers(uint32(_dstConfig.eid));
-        return peer != bytes32(0);
     }
 }

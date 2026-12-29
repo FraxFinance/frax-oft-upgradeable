@@ -184,7 +184,7 @@ A new lane gets the floor unless the table names it.
 - a lane that was never registered, such as a newly peered chain;
 - a global switch left off.
 
-It returns the number of chains that differ or could not be read. For Solana, run the Solana task with `--dry-run`: it prints each bucket and whether it matches Fraxtal.
+It returns the number of chains that differ or could not be read. A chain whose check reverts, for example because its RPC does not answer or fails partway, is reported with the reason and skipped, and the chains after it are still read. For Solana, run the Solana task with `--dry-run`: it prints each bucket and whether it matches Fraxtal.
 
 On chain:
 
@@ -197,7 +197,7 @@ On chain:
 forge test --match-path test/foundry/scripts/ops/RateLimits/RateLimits.t.sol --no-match-test testnetConfigs -j 1
 ```
 
-The unit tests check the table and the batch splitter. Every lane must be at least its floor, and every limit must be valid in both 6 and 18 decimals.
+The unit tests check the table, the batch splitter and the printed revert reasons. Every lane must be at least its floor, and every limit must be valid in both 6 and 18 decimals.
 
 The fork tests run the script against the live state of Fraxtal and Arbitrum. Set `FRAXTAL_RPC_URL` and `ARBITRUM_RPC_URL` to use your own RPCs. They check that:
 
@@ -206,6 +206,15 @@ The fork tests run the script against the live state of Fraxtal and Arbitrum. Se
 - outbound first, then inbound, works;
 - a delivery over the inbound limit is refused, and the bucket then refills;
 - registering a lane keeps its first delivery cheap.
+
+The remote tests run the `*Remote` entry points and `checkAll` over eth_call. `FRAXTAL_RPC_URL` and `ARBITRUM_RPC_URL` apply to them too, and `RPC_URL_5031` and `RPC_URL_324` set the RPCs of Somnia and zkSync Era. They check that:
+
+- on Fraxtal and Arbitrum, a remote run reads and plans what a fork run does, and on Arbitrum `disableRemote` plans what `disable` does;
+- reads one call at a time, as on Somnia, which has no Multicall3, give the same state as reads through Multicall3;
+- `runRemote` and `disableRemote` plan on Somnia and zkSync Era, and every call passes eth_call from its owner;
+- a call its owner cannot make is refused with the call's name, and so is a call whose request fails;
+- an RPC of another chain is refused;
+- `checkAll` skips a chain whose RPC fails partway, and still reads the chains after it.
 
 About the flags:
 

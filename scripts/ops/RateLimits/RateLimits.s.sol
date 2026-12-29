@@ -10,6 +10,7 @@ import { L0Config, Token } from "scripts/L0Constants.sol";
 import { SerializedTx, SafeTxUtil } from "scripts/SafeBatchSerialize.sol";
 import { IRateLimitedOFT } from "scripts/DeployFraxOFTProtocol/inherited/SetRateLimits.s.sol";
 import { RateLimitTable } from "./RateLimitTable.sol";
+import { CallBack } from "./CallBack.sol";
 
 interface IRateLimitedOFTView {
     function owner() external view returns (address);
@@ -65,6 +66,9 @@ contract RateLimits is BaseL0Script {
     address internal constant MULTICALL3 = 0xcA11bde05977b3631167028862bE2a173976CA11;
     uint256 internal constant OFT_READS = 6;
     uint256 internal constant LANE_READS = 3;
+    bytes4 internal constant ERROR_SELECTOR = bytes4(keccak256("Error(string)"));
+    /// @dev What a failing cheatcode, such as `vm.rpc`, reverts with.
+    bytes4 internal constant CHEATCODE_ERROR_SELECTOR = bytes4(keccak256("CheatcodeError(string)"));
 
     enum Mode {
         Apply,
@@ -154,19 +158,23 @@ contract RateLimits is BaseL0Script {
         return _check();
     }
 
-    /// @notice `checkRemote` for every active EVM chain, skipping the ones whose RPC does not answer.
-    ///         Returns the number of chains that differ or were skipped.
+    /// @notice `checkRemote` for every active EVM chain. A chain whose check reverts, for example because its
+    ///         RPC does not answer or fails partway, is reported with the reason and skipped. Returns the
+    ///         number of chains that differ or were skipped.
     function checkAll() public returns (uint256 failing) {
         string memory differ;
         string memory unread;
+        // Each chain is checked in a call of its own, so that a revert anywhere in its check ends only that chain.
+        CallBack callBack = new CallBack();
         for (uint256 i; i < proxyConfigs.length; ++i) {
             uint256 chainid = proxyConfigs[i].chainid;
             if (!_isActive(chainid)) continue;
-            if (!_tryUseRemote(chainid)) {
-                console.log(string.concat("== chain ", chainid.toString(), ": RPC does not answer; set RPC_URL_", chainid.toString()));
+            (bool ok, bytes memory ret) = callBack.callSender(abi.encodeWithSignature("checkRemote(uint256)", chainid));
+            if (!ok) {
+                console.log(string.concat("== chain ", chainid.toString(), ": not read: ", _reason(ret)));
                 unread = string.concat(unread, " ", chainid.toString());
                 ++failing;
-            } else if (_check() != 0) {
+            } else if (abi.decode(ret, (uint256)) != 0) {
                 differ = string.concat(differ, " ", chainid.toString());
                 ++failing;
             }
@@ -227,13 +235,16 @@ contract RateLimits is BaseL0Script {
     }
 
     function _useRemote(uint256 _chainid) internal {
-        require(_tryUseRemote(_chainid), string.concat("RateLimits: RPC does not answer; set RPC_URL_", _chainid.toString()));
+        require(
+            _tryUseRemote(_chainid),
+            string.concat("RateLimits: RPC does not answer as chain ", _chainid.toString(), "; set RPC_URL_", _chainid.toString())
+        );
     }
 
-    /// @dev RPC_URL_<chainid> overrides the RPC in L0Config.json. False if it does not answer as that chain.
-    function _tryUseRemote(uint256 _chainid) internal returns (bool) {
+    /// @dev False if the RPC does not answer as that chain.
+    function _tryUseRemote(uint256 _chainid) internal virtual returns (bool) {
         chainConfig = _activeConfig(_chainid);
-        remoteRpc = vm.envOr(string.concat("RPC_URL_", _chainid.toString()), chainConfig.RPC);
+        remoteRpc = _remoteUrl(_chainid);
         try IVmRpcUrl(address(vm)).rpc(remoteRpc, "eth_chainId", "[]") returns (bytes memory id) {
             if (id.length == 0 || id.length > 32 || uint256(bytes32(id)) >> (256 - 8 * id.length) != _chainid) return false;
         } catch {
@@ -241,6 +252,11 @@ contract RateLimits is BaseL0Script {
         }
         useMulticall = _hasCode(MULTICALL3);
         return true;
+    }
+
+    /// @dev RPC_URL_<chainid> overrides the RPC in L0Config.json.
+    function _remoteUrl(uint256 _chainid) internal view virtual returns (string memory) {
+        return vm.envOr(string.concat("RPC_URL_", _chainid.toString()), _activeConfig(_chainid).RPC);
     }
 
     function _isActive(uint256 _chainid) internal pure returns (bool) {
@@ -323,6 +339,21 @@ contract RateLimits is BaseL0Script {
         return _ret;
     }
 
+    /// @dev The message of a revert: the string of an Error(string) or a CheatcodeError(string), else the raw
+    ///      data in hex.
+    function _reason(bytes memory _raw) internal pure returns (string memory reason) {
+        bytes4 selector = bytes4(_raw);
+        if (_raw.length >= 68 && (selector == ERROR_SELECTOR || selector == CHEATCODE_ERROR_SELECTOR)) {
+            bytes memory body = new bytes(_raw.length - 4);
+            for (uint256 i; i < body.length; ++i) {
+                body[i] = _raw[i + 4];
+            }
+            reason = abi.decode(body, (string));
+        } else {
+            reason = vm.toString(_raw);
+        }
+    }
+
     // ── State and desired configs ─────────────────────────────────────────────────────────────
 
     function _load() internal returns (Oft[] memory ofts) {
@@ -366,7 +397,13 @@ contract RateLimits is BaseL0Script {
         for (uint256 i; i < _ofts.length; ++i) {
             Oft memory o = _ofts[i];
             uint256 k = i * OFT_READS;
-            if (ret[k + 1].length == 0) revert(string.concat("RateLimits: ", _oftName(o), " has no rate limiter (needs v1.2.0)"));
+            if (ret[k + 1].length == 0) {
+                revert(
+                    string.concat(
+                        "RateLimits: ", _oftName(o), ": cannot read rateLimitGlobalConfig() (the OFT needs v1.2.0, or the RPC failed)"
+                    )
+                );
+            }
             o.owner = abi.decode(_need(ret[k], o, "owner()"), (address));
             o.disabled = abi.decode(ret[k + 1], (IRateLimitedOFT.RateLimitGlobalConfig)).isGloballyDisabled;
             o.defaultConfig = abi.decode(_need(ret[k + 2], o, "defaultRateLimitConfig()"), (IRateLimitedOFT.RateLimitConfig));
@@ -669,8 +706,8 @@ contract RateLimits is BaseL0Script {
         if (bytes(remoteRpc).length != 0) {
             for (uint256 i; i < _txs.length; ++i) {
                 try IVmRpcUrl(address(vm)).rpc(remoteRpc, "eth_call", _callParams(_owner, _txs[i].to, _txs[i].data)) { }
-                catch Error(string memory reason) {
-                    revert(string.concat("RateLimits: ", _txs[i].name, " fails from the owner: ", reason));
+                catch (bytes memory reason) {
+                    revert(string.concat("RateLimits: ", _txs[i].name, " fails from the owner: ", _reason(reason)));
                 }
             }
             return;
@@ -789,7 +826,7 @@ contract RateLimits is BaseL0Script {
 
     // ── Output ────────────────────────────────────────────────────────────────────────────────
 
-    function _check() internal returns (uint256 drift) {
+    function _check() internal virtual returns (uint256 drift) {
         _printHeader(_outboundOnly() ? "check, outbound only" : "check");
         Oft[] memory ofts = _load();
         for (uint256 i; i < ofts.length; ++i) {
